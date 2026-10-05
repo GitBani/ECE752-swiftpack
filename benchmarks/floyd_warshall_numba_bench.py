@@ -2,6 +2,7 @@ import os
 import sys
 import time
 import matplotlib.pyplot as plt
+from math import ceil
 from numba import njit, prange
 import numpy as np
 from scipy.sparse.csgraph import floyd_warshall
@@ -26,10 +27,10 @@ def fw_python_0(adj_mtx, shortest_paths):
     for k in range(n):
         for i in range(n):
             for j in range(n):
-                shortest_paths[i, j] = min(shortest_paths[i][k] + shortest_paths[k][j], shortest_paths[i][j])
+                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
 
 # ---------------------------------------------------------
-# Baseline 1: Naive Matmul in Numba
+# Baseline 1: Naive Floyd Warshall in Numba
 # ---------------------------------------------------------
 @njit
 def fw_numba_1(adj_mtx, shortest_paths):
@@ -38,7 +39,7 @@ def fw_numba_1(adj_mtx, shortest_paths):
     for k in range(n):
         for i in range(n):
             for j in range(n):
-                shortest_paths[i, j] = min(shortest_paths[i][k] + shortest_paths[k][j], shortest_paths[i][j])
+                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
 
 # ---------------------------------------------------------
 # Baseline 2: Skip inner loops if no updates possible
@@ -54,7 +55,7 @@ def fw_numba_1(adj_mtx, shortest_paths):
 #             if shortest_paths[i, k] == np.inf:
 #                 continue
 #             for j in range(n):
-#                 shortest_paths[i][j] = min(shortest_paths[i][k] + shortest_paths[k][j], shortest_paths[i][j])
+#                 shortest_paths[i][j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
 
 # ---------------------------------------------------------
 # Baseline 3: Optimization Flags for Backend
@@ -66,7 +67,7 @@ def fw_opt_flags_3(adj_mtx, shortest_paths):
     for k in range(n):
         for i in range(n):
             for j in range(n):
-                shortest_paths[i, j] = min(shortest_paths[i][k] + shortest_paths[k][j], shortest_paths[i][j])
+                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
 
 # ---------------------------------------------------------
 # Baseline 4: Parallel Loop Versions
@@ -79,7 +80,7 @@ def fw_parallel_k_4(adj_mtx, shortest_paths):
     for k in prange(n):
         for i in range(n):
             for j in range(n):
-                shortest_paths[i, j] = min(shortest_paths[i][k] + shortest_paths[k][j], shortest_paths[i][j])
+                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
 
 @njit(parallel=True, fastmath=True)
 def fw_parallel_i_4(adj_mtx, shortest_paths):
@@ -88,7 +89,7 @@ def fw_parallel_i_4(adj_mtx, shortest_paths):
     for k in range(n):
         for i in prange(n):
             for j in range(n):
-                shortest_paths[i, j] = min(shortest_paths[i][k] + shortest_paths[k][j], shortest_paths[i][j])
+                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
 
 # hangs
 @njit(parallel=True, fastmath=True)
@@ -98,32 +99,46 @@ def fw_parallel_j_4(adj_mtx, shortest_paths):
     for k in range(n):
         for i in range(n):
             for j in prange(n):
-                shortest_paths[i, j] = min(shortest_paths[i][k] + shortest_paths[k][j], shortest_paths[i][j])
+                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
 
 # ---------------------------------------------------------
 # Baseline 5: Blocked (Tiled) Parallel I Code
 # ---------------------------------------------------------
+# aux function
+@njit(fastmath=True)
+def update_block(shortest_paths, i_block, j_block, k_block):
+    n = shortest_paths.shape[0]
+    k_start = k_block * BLOCK_SIZE
+    k_end = min(k_start + BLOCK_SIZE, n)
+    for k in range(k_start, k_end):
+        i_start = i_block * BLOCK_SIZE
+        i_end = min(i_start + BLOCK_SIZE, n)
+        for i in range(i_start, i_end):
+            j_start = j_block * BLOCK_SIZE
+            j_end = min(j_start + BLOCK_SIZE, n)
+            for j in range(j_start, j_end):
+                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
+
 @njit(parallel=True, fastmath=True)
-def matmul_blocked_parallel_5(A, B, C):
-    n = A.shape[0]
-    bs = BLOCK_SIZE
-    C.fill(0.0)
+def fw_blocked_5(adj_mtx, shortest_paths):
+    n = adj_mtx.shape[0]
+    shortest_paths[...] = adj_mtx.copy()
+    num_blocks = ceil(n / BLOCK_SIZE)
+    for kb in range(num_blocks):
+        # diagonal block
+        update_block(shortest_paths, kb, kb, kb)
 
-    num_i_blocks = (n + bs - 1) // bs
+        # update blocks in same row/col as this the diagonal block
+        for b in prange(num_blocks):
+            update_block(shortest_paths, kb, b, kb) # row
+            update_block(shortest_paths, b, kb, kb) # col
 
-    for b in prange(num_i_blocks):
-        i_block = b * bs
-        i_end = min(i_block + bs, n)
-
-        for k_block in range(0, n, bs):
-            for j_block in range(0, n, bs):
-                k_end = min(k_block + bs, n)
-                j_end = min(j_block + bs, n)
-
-                for i in range(i_block, i_end):
-                    for k in range(k_block, k_end):
-                        for j in range(j_block, j_end):
-                            C[i, j] += A[i, k] * B[k, j]
+        # update remaining blocks
+        for ib in prange(num_blocks):
+            if ib != kb:
+                for jb in range(num_blocks):
+                    if jb != kb:
+                        update_block(shortest_paths, ib, jb, kb)
 
 # ---------------------------------------------------------
 # Baseline 6: Blocked Parallel I using np.dot for Sub-blocks
@@ -275,6 +290,8 @@ def run_benchmark(matrix_size=512):
     N = matrix_size
 
     np.random.seed(42)
+    # todo understand how this avoids negative cycles
+    # * This creates complete graphs with possibly negative edge weights but no negative cycles and no self-loops
     base = np.abs(np.random.randn(N, N))
     p = np.random.randn(N)
     in_mtx = (base + p[:, None] - p[None, :]).astype(np.float64)
@@ -327,7 +344,7 @@ def run_benchmark(matrix_size=512):
         # ("4_parallel_k", fw_parallel_k_4), # doesn't work
         ("4_parallel_i", fw_parallel_i_4),
         # ("4_parallel_j", fw_parallel_j_4), # hangs
-        # ("5_blocked_parallel_i", matmul_blocked_parallel_5),
+        ("5_blocked_parallel_i", fw_blocked_5),
         # ("6_blocked_np_dot", matmul_blocked_np_dot_7),
         # ("7_blocked_temp_copy", matmul_blocked_temp_copy_8),
         # ("8_two_level_blocked_temp_np_dot", matmul_two_level_blocked_temp_np_dot_9),
