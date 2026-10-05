@@ -181,34 +181,33 @@ def fw_blocked_np_minimum_6(adj_mtx, shortest_paths):
                         update_block_np(shortest_paths, ib, jb, kb)
 
 # ---------------------------------------------------------
-# Baseline 7: Blocked Temp Copy-In / Copy-Out
+# Baseline 7: More parallelism for blocks
 # ---------------------------------------------------------
 @njit(parallel=True, fastmath=True)
-def matmul_blocked_temp_copy_8(A, B, C):
-    n = A.shape[0]
-    bs = BLOCK_SIZE
-    C.fill(0.0)
+def fw_blocked_more_par_7(adj_mtx, shortest_paths):
+    n = adj_mtx.shape[0]
+    shortest_paths[...] = adj_mtx.copy()
+    num_blocks = ceil(n / BLOCK_SIZE)
+    for kb in range(num_blocks):
+        # diagonal block
+        update_block(shortest_paths, kb, kb, kb)
 
-    num_i_blocks = (n + bs - 1) // bs
+        # update blocks in same row/col as this the diagonal block
+        m = num_blocks - 1
+        for idx in prange(2 * m):
+            r = idx % m
+            t = r if r < kb else r + 1
+            if idx < m:
+                update_block(shortest_paths, kb, t, kb)
+            else:
+                update_block(shortest_paths, t, kb, kb)
 
-    for b in prange(num_i_blocks):
-        i_block = b * bs
-        i_end = min(i_block + bs, n)
-
-        for j_block in range(0, n, bs):
-            j_end = min(j_block + bs, n)
-
-            temp = C[i_block:i_end, j_block:j_end].copy()
-
-            for k_block in range(0, n, bs):
-                k_end = min(k_block + bs, n)
-
-                temp += np.dot(
-                    A[i_block:i_end, k_block:k_end],
-                    B[k_block:k_end, j_block:j_end]
-                )
-
-            C[i_block:i_end, j_block:j_end] = temp
+        # update remaining blocks
+        for ib in prange(num_blocks):
+            if ib != kb:
+                for jb in range(num_blocks):
+                    if jb != kb:
+                        update_block(shortest_paths, ib, jb, kb)
 
 # ---------------------------------------------------------
 # Baseline 8: Two-Level Blocked Parallel I with Temp Copy & np.dot
@@ -361,7 +360,7 @@ def run_benchmark(matrix_size=512):
         # ("4_parallel_j", fw_parallel_j_4), # hangs
         ("5_blocked_parallel_i", fw_blocked_5),
         ("6_blocked_np_minimum", fw_blocked_np_minimum_6),
-        # ("7_blocked_temp_copy", matmul_blocked_temp_copy_8),
+        ("7_blocked_more_par", fw_blocked_more_par_7),
         # ("8_two_level_blocked_temp_np_dot", matmul_two_level_blocked_temp_np_dot_9),
         # ("9_blocked_zero_alloc", matmul_blocked_zero_alloc_8),
         # ("10_np_dot", matmul_np_dot),
