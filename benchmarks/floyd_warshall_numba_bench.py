@@ -141,29 +141,44 @@ def fw_blocked_5(adj_mtx, shortest_paths):
                         update_block(shortest_paths, ib, jb, kb)
 
 # ---------------------------------------------------------
-# Baseline 6: Blocked Parallel I using np.dot for Sub-blocks
+# Baseline 6: Blocked Parallel I using np.minimum for Sub-blocks
 # ---------------------------------------------------------
+# aux function
+@njit(fastmath=True)
+def update_block_np(shortest_paths, i_block, j_block, k_block):
+    n = shortest_paths.shape[0]
+    k_start = k_block * BLOCK_SIZE
+    k_end = min(k_start + BLOCK_SIZE, n)
+    i_start = i_block * BLOCK_SIZE
+    i_end = min(i_start + BLOCK_SIZE, n)
+    j_start = j_block * BLOCK_SIZE
+    j_end = min(j_start + BLOCK_SIZE, n)
+    for k in range(k_start, k_end):
+        shortest_paths[i_start : i_end, j_start : j_end] = np.minimum(
+            shortest_paths[i_start : i_end, k : k + 1] + shortest_paths[k : k + 1, j_start : j_end],
+            shortest_paths[i_start : i_end, j_start : j_end]
+        )
+
 @njit(parallel=True, fastmath=True)
-def matmul_blocked_np_dot_7(A, B, C):
-    n = A.shape[0]
-    bs = BLOCK_SIZE
-    C.fill(0.0)
+def fw_blocked_np_minimum_6(adj_mtx, shortest_paths):
+    n = adj_mtx.shape[0]
+    shortest_paths[...] = adj_mtx.copy()
+    num_blocks = ceil(n / BLOCK_SIZE)
+    for kb in range(num_blocks):
+        # diagonal block
+        update_block(shortest_paths, kb, kb, kb)
 
-    num_i_blocks = (n + bs - 1) // bs
+        # update blocks in same row/col as this the diagonal block
+        for b in prange(num_blocks):
+            update_block_np(shortest_paths, kb, b, kb) # row
+            update_block_np(shortest_paths, b, kb, kb) # col
 
-    for b in prange(num_i_blocks):
-        i_block = b * bs
-        i_end = min(i_block + bs, n)
-
-        for k_block in range(0, n, bs):
-            for j_block in range(0, n, bs):
-                k_end = min(k_block + bs, n)
-                j_end = min(j_block + bs, n)
-
-                C[i_block:i_end, j_block:j_end] += np.dot(
-                    A[i_block:i_end, k_block:k_end],
-                    B[k_block:k_end, j_block:j_end]
-                )
+        # update remaining blocks
+        for ib in prange(num_blocks):
+            if ib != kb:
+                for jb in range(num_blocks):
+                    if jb != kb:
+                        update_block_np(shortest_paths, ib, jb, kb)
 
 # ---------------------------------------------------------
 # Baseline 7: Blocked Temp Copy-In / Copy-Out
@@ -345,7 +360,7 @@ def run_benchmark(matrix_size=512):
         ("4_parallel_i", fw_parallel_i_4),
         # ("4_parallel_j", fw_parallel_j_4), # hangs
         ("5_blocked_parallel_i", fw_blocked_5),
-        # ("6_blocked_np_dot", matmul_blocked_np_dot_7),
+        ("6_blocked_np_minimum", fw_blocked_np_minimum_6),
         # ("7_blocked_temp_copy", matmul_blocked_temp_copy_8),
         # ("8_two_level_blocked_temp_np_dot", matmul_two_level_blocked_temp_np_dot_9),
         # ("9_blocked_zero_alloc", matmul_blocked_zero_alloc_8),
