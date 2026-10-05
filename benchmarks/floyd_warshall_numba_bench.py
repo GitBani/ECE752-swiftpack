@@ -110,12 +110,12 @@ def update_block(shortest_paths, i_block, j_block, k_block):
     n = shortest_paths.shape[0]
     k_start = k_block * BLOCK_SIZE
     k_end = min(k_start + BLOCK_SIZE, n)
+    i_start = i_block * BLOCK_SIZE
+    i_end = min(i_start + BLOCK_SIZE, n)
+    j_start = j_block * BLOCK_SIZE
+    j_end = min(j_start + BLOCK_SIZE, n)
     for k in range(k_start, k_end):
-        i_start = i_block * BLOCK_SIZE
-        i_end = min(i_start + BLOCK_SIZE, n)
         for i in range(i_start, i_end):
-            j_start = j_block * BLOCK_SIZE
-            j_end = min(j_start + BLOCK_SIZE, n)
             for j in range(j_start, j_end):
                 shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
 
@@ -154,9 +154,9 @@ def update_block_np(shortest_paths, i_block, j_block, k_block):
     j_start = j_block * BLOCK_SIZE
     j_end = min(j_start + BLOCK_SIZE, n)
     for k in range(k_start, k_end):
-        shortest_paths[i_start : i_end, j_start : j_end] = np.minimum(
-            shortest_paths[i_start : i_end, k : k + 1] + shortest_paths[k : k + 1, j_start : j_end],
-            shortest_paths[i_start : i_end, j_start : j_end]
+        shortest_paths[i_start:i_end, j_start:j_end] = np.minimum(
+            shortest_paths[i_start:i_end, k:k + 1] + shortest_paths[k:k + 1, j_start:j_end],
+            shortest_paths[i_start:i_end, j_start:j_end]
         )
 
 @njit(parallel=True, fastmath=True)
@@ -214,24 +214,44 @@ def fw_blocked_more_par_7(adj_mtx, shortest_paths):
 # Baseline 7: Vectorized 
 # (building from baseline 5, 7 has no affect)
 # ---------------------------------------------------------
-# todo aux function
+# aux function
 @njit(fastmath=True)
 def update_block_simd(shortest_paths, i_block, j_block, k_block):
     n = shortest_paths.shape[0]
     k_start = k_block * BLOCK_SIZE
     k_end = min(k_start + BLOCK_SIZE, n)
+    i_start = i_block * BLOCK_SIZE
+    i_end = min(i_start + BLOCK_SIZE, n)
+    j_start = j_block * BLOCK_SIZE
+    j_end = min(j_start + BLOCK_SIZE, n)
     for k in range(k_start, k_end):
-        i_start = i_block * BLOCK_SIZE
-        i_end = min(i_start + BLOCK_SIZE, n)
+        rowk = shortest_paths[k, j_start:j_end]
         for i in range(i_start, i_end):
-            j_start = j_block * BLOCK_SIZE
-            j_end = min(j_start + BLOCK_SIZE, n)
+            spik = shortest_paths[i, k]
+            rowi = shortest_paths[i, j_start:j_end]
             for j in range(j_start, j_end):
-                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
+                rowi[j - j_start] = min(spik + rowk[j - j_start], rowi[j - j_start])
 
 @njit(parallel=True, fastmath=True)
-def fw_blocked_simd(adj_mtx, shortest_paths):
-    ...
+def fw_blocked_simd_8(adj_mtx, shortest_paths):
+    n = adj_mtx.shape[0]
+    shortest_paths[...] = adj_mtx.copy()
+    num_blocks = ceil(n / BLOCK_SIZE)
+    for kb in range(num_blocks):
+        # diagonal block
+        update_block_simd(shortest_paths, kb, kb, kb)
+
+        # update blocks in same row/col as this the diagonal block
+        for b in prange(num_blocks):
+            update_block_simd(shortest_paths, kb, b, kb) # row
+            update_block_simd(shortest_paths, b, kb, kb) # col
+
+        # update remaining blocks
+        for ib in prange(num_blocks):
+            if ib != kb:
+                for jb in range(num_blocks):
+                    if jb != kb:
+                        update_block_simd(shortest_paths, ib, jb, kb)
 
 # ---------------------------------------------------------
 # Execution & Benchmarking Routine
@@ -297,6 +317,7 @@ def run_benchmark(matrix_size=512):
         ("5_blocked_parallel_i", fw_blocked_5),
         ("6_blocked_np_minimum", fw_blocked_np_minimum_6),
         ("7_blocked_more_par", fw_blocked_more_par_7),
+        ("8_blocked_simd", fw_blocked_simd_8),
     ]
 
     for name, fn in functions:
@@ -342,6 +363,8 @@ if __name__ == "__main__":
         prev_elapsed = elapsed
 
     print(divider)
+    with open('out.txt', "w", encoding="utf-8") as out:
+        out.write(list(update_block_simd.inspect_asm().values())[0])
 
     # Plotting Output
     names = [row[0] for row in benchmark_data]
