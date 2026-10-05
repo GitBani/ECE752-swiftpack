@@ -182,6 +182,7 @@ def fw_blocked_np_minimum_6(adj_mtx, shortest_paths):
 
 # ---------------------------------------------------------
 # Baseline 7: More parallelism for blocks
+# (building from 5, 6 is a fail)
 # ---------------------------------------------------------
 @njit(parallel=True, fastmath=True)
 def fw_blocked_more_par_7(adj_mtx, shortest_paths):
@@ -210,91 +211,27 @@ def fw_blocked_more_par_7(adj_mtx, shortest_paths):
                         update_block(shortest_paths, ib, jb, kb)
 
 # ---------------------------------------------------------
-# Baseline 8: Two-Level Blocked Parallel I with Temp Copy & np.dot
+# Baseline 7: Vectorized 
+# (building from baseline 5, 7 has no affect)
 # ---------------------------------------------------------
+# todo aux function
+@njit(fastmath=True)
+def update_block_simd(shortest_paths, i_block, j_block, k_block):
+    n = shortest_paths.shape[0]
+    k_start = k_block * BLOCK_SIZE
+    k_end = min(k_start + BLOCK_SIZE, n)
+    for k in range(k_start, k_end):
+        i_start = i_block * BLOCK_SIZE
+        i_end = min(i_start + BLOCK_SIZE, n)
+        for i in range(i_start, i_end):
+            j_start = j_block * BLOCK_SIZE
+            j_end = min(j_start + BLOCK_SIZE, n)
+            for j in range(j_start, j_end):
+                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
+
 @njit(parallel=True, fastmath=True)
-def matmul_two_level_blocked_temp_np_dot_9(A, B, C):
-    n = A.shape[0]
-    l2 = BLOCK_SIZE_L2
-    l1 = BLOCK_SIZE_L1
-    C.fill(0.0)
-
-    num_l2_i_blocks = (n + l2 - 1) // l2
-
-    for b2 in prange(num_l2_i_blocks):
-        i2_start = b2 * l2
-        i2_end = min(i2_start + l2, n)
-
-        for j2_start in range(0, n, l2):
-            j2_end = min(j2_start + l2, n)
-
-            temp_l2 = C[i2_start:i2_end, j2_start:j2_end].copy()
-
-            for k2_start in range(0, n, l2):
-                k2_end = min(k2_start + l2, n)
-
-                for i1_start in range(i2_start, i2_end, l1):
-                    i1_end = min(i1_start + l1, i2_end)
-                    i1_rel_start = i1_start - i2_start
-                    i1_rel_end = i1_end - i2_start
-
-                    for j1_start in range(j2_start, j2_end, l1):
-                        j1_end = min(j1_start + l1, j2_end)
-                        j1_rel_start = j1_start - j2_start
-                        j1_rel_end = j1_end - j2_start
-
-                        temp_l1 = temp_l2[i1_rel_start:i1_rel_end, j1_rel_start:j1_rel_end].copy()
-
-                        for k1_start in range(k2_start, k2_end, l1):
-                            k1_end = min(k1_start + l1, k2_end)
-
-                            temp_l1 += np.dot(
-                                A[i1_start:i1_end, k1_start:k1_end],
-                                B[k1_start:k1_end, j1_start:j1_end]
-                            )
-
-                        temp_l2[i1_rel_start:i1_rel_end, j1_rel_start:j1_rel_end] = temp_l1
-
-            C[i2_start:i2_end, j2_start:j2_end] = temp_l2
-
-# ---------------------------------------------------------
-# Baseline 9: Zero Allocation Blocked Matmul
-# ---------------------------------------------------------
-@njit(parallel=True, fastmath=True)
-def matmul_blocked_zero_alloc_8(A, B, C):
-    n = A.shape[0]
-    bs = BLOCK_SIZE
-
-    num_i_blocks = (n + bs - 1) // bs
-
-    for b in prange(num_i_blocks):
-        i_block = b * bs
-        i_end = min(i_block + bs, n)
-        h = i_end - i_block
-
-        temp_tile = np.empty((bs, bs), dtype=A.dtype)
-        for j_block in range(0, n, bs):
-            j_end = min(j_block + bs, n)
-            w = j_end - j_block
-
-            temp = temp_tile[:h, :w]
-            temp.fill(0.0)
-
-            for k_block in range(0, n, bs):
-                k_end = min(k_block + bs, n)
-
-                temp += np.dot(
-                    A[i_block:i_end, k_block:k_end],
-                    B[k_block:k_end, j_block:j_end]
-                )
-
-            C[i_block:i_end, j_block:j_end] = temp
-
-# ---------------------------------------------------------
-# Baseline 10: Reference NumPy dot
-# ---------------------------------------------------------
-def matmul_np_dot(A, B, C):
-    np.copyto(C, np.dot(A, B))
+def fw_blocked_simd(adj_mtx, shortest_paths):
+    ...
 
 # ---------------------------------------------------------
 # Execution & Benchmarking Routine
@@ -304,7 +241,6 @@ def run_benchmark(matrix_size=512):
     N = matrix_size
 
     np.random.seed(42)
-    # todo understand how this avoids negative cycles
     # * This creates complete graphs with possibly negative edge weights but no negative cycles and no self-loops
     base = np.abs(np.random.randn(N, N))
     p = np.random.randn(N)
@@ -361,9 +297,6 @@ def run_benchmark(matrix_size=512):
         ("5_blocked_parallel_i", fw_blocked_5),
         ("6_blocked_np_minimum", fw_blocked_np_minimum_6),
         ("7_blocked_more_par", fw_blocked_more_par_7),
-        # ("8_two_level_blocked_temp_np_dot", matmul_two_level_blocked_temp_np_dot_9),
-        # ("9_blocked_zero_alloc", matmul_blocked_zero_alloc_8),
-        # ("10_np_dot", matmul_np_dot),
     ]
 
     for name, fn in functions:
