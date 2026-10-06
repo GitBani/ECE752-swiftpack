@@ -50,7 +50,8 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 cover/
-out.txt
+*.asm
+*.ll
 
 # Translations
 *.mo

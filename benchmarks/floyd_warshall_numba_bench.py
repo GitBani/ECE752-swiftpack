@@ -270,7 +270,7 @@ def run_benchmark(matrix_size=512):
 
     # Compute ground truth reference solution for correctness verification
     expected = floyd_warshall(in_mtx)
-    total_flops = 2.0 * (N ** 3) # todo
+    total_flops = 2.0 * (N ** 3)
 
     def measure(fn, warmup=True, reps=9):
         out_mtx.fill(0.0)
@@ -309,7 +309,7 @@ def run_benchmark(matrix_size=512):
     # Baseline functions list
     functions = [
         ("1_numba_naive", fw_numba_1),
-        # ("2_continue", fw_continue_2),
+        # ("2_continue", fw_continue_2), # unnecessary until input is not necessarily complete graphs
         ("3_fastmath", fw_opt_flags_3),
         # ("4_parallel_k", fw_parallel_k_4), # doesn't work
         ("4_parallel_i", fw_parallel_i_4),
@@ -363,8 +363,12 @@ if __name__ == "__main__":
         prev_elapsed = elapsed
 
     print(divider)
-    with open('out.txt', "w", encoding="utf-8") as out:
+    with open('update_block_simd.asm', "w", encoding="utf-8") as out:
         out.write(list(update_block_simd.inspect_asm().values())[0])
+    with open('update_block.ll', "w", encoding="utf-8") as out:
+        out.write(update_block.inspect_llvm(update_block.signatures[0]))
+    with open('update_block_simd.ll', "w", encoding="utf-8") as out:
+        out.write(update_block_simd.inspect_llvm(update_block_simd.signatures[0]))
 
     # Plotting Output
     names = [row[0] for row in benchmark_data]
