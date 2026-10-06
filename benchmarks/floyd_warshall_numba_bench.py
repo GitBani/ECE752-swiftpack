@@ -130,8 +130,9 @@ def fw_blocked_5(adj_mtx, shortest_paths):
 
         # update blocks in same row/col as this the diagonal block
         for b in prange(num_blocks):
-            update_block(shortest_paths, kb, b, kb) # row
-            update_block(shortest_paths, b, kb, kb) # col
+            if b != kb:
+                update_block(shortest_paths, kb, b, kb) # row
+                update_block(shortest_paths, b, kb, kb) # col
 
         # update remaining blocks
         for ib in prange(num_blocks):
@@ -170,8 +171,9 @@ def fw_blocked_np_minimum_6(adj_mtx, shortest_paths):
 
         # update blocks in same row/col as this the diagonal block
         for b in prange(num_blocks):
-            update_block_np(shortest_paths, kb, b, kb) # row
-            update_block_np(shortest_paths, b, kb, kb) # col
+            if b != kb:
+                update_block_np(shortest_paths, kb, b, kb) # row
+                update_block_np(shortest_paths, b, kb, kb) # col
 
         # update remaining blocks
         for ib in prange(num_blocks):
@@ -243,8 +245,9 @@ def fw_blocked_simd_8(adj_mtx, shortest_paths):
 
         # update blocks in same row/col as this the diagonal block
         for b in prange(num_blocks):
-            update_block_simd(shortest_paths, kb, b, kb) # row
-            update_block_simd(shortest_paths, b, kb, kb) # col
+            if b != kb:
+                update_block_simd(shortest_paths, kb, b, kb) # row
+                update_block_simd(shortest_paths, b, kb, kb) # col
 
         # update remaining blocks
         for ib in prange(num_blocks):
