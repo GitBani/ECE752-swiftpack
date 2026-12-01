@@ -52,6 +52,7 @@ coverage.xml
 cover/
 *.asm
 *.ll
+numba-floyd-warshall-benchmark-performance.png
 
 # Translations
 *.mo

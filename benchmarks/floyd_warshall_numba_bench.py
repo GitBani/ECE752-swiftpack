@@ -210,17 +210,17 @@ def run_benchmark(matrix_size=512):
 
     # Baseline functions list
     functions = [
-        ("1_numba_naive", fw_numba_1),
-        ("2_fastmath", fw_opt_flags_2),
-        ("3_simd", fw_simd_3),
-        ("4_parallel_i", fw_parallel_i_4),
-        ("5_blocked_parallel_i", fw_blocked_5),
-        ("6_blocked_more_par", fw_blocked_more_par_6),
+        fw_numba_1,
+        fw_opt_flags_2,
+        fw_simd_3,
+        fw_parallel_i_4,
+        fw_blocked_5,
+        fw_blocked_more_par_6,
     ]
 
-    for name, fn in functions:
+    for fn in functions:
         gflops, elapsed, is_correct = measure(fn)
-        results.append((name, gflops, elapsed, is_correct))
+        results.append((fn.__name__, gflops, elapsed, is_correct))
 
     return results
 
@@ -294,4 +294,4 @@ if __name__ == "__main__":
     plt.yscale("log")
     plt.grid(True, which="both", ls="--", alpha=0.5)
     plt.tight_layout()
-    plt.show()
+    plt.savefig("./numba-floyd-warshall-benchmark-performance.png")
