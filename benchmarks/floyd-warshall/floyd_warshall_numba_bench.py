@@ -172,7 +172,7 @@ def run_benchmark(matrix_size=512):
 
     # Compute ground truth reference solution for correctness verification
     expected = floyd_warshall(in_mtx)
-    total_flops = 2.0 * (N ** 3)
+    total_flops = N ** 3
 
     def measure(fn, warmup=True, reps=9):
         out_mtx.fill(0.0)
@@ -196,14 +196,14 @@ def run_benchmark(matrix_size=512):
     results = []
 
     # 0. Pure Python (Run on a smaller dimension if N is large to prevent lockups)
-    N_py = min(N, 128)
+    N_py = N
     in_mtx_py, out_mtx_py = in_mtx[:N_py, :N_py].copy(), np.zeros((N_py, N_py), dtype=np.float64)
     expected_py = floyd_warshall(in_mtx_py)
 
     t0 = time.perf_counter()
     fw_python_0(in_mtx_py, out_mtx_py)
     py_elapsed = time.perf_counter() - t0
-    py_gflops = (2.0 * (N_py ** 3) / py_elapsed) / 1e9 # todo
+    py_gflops = (N_py ** 3) / py_elapsed / 1e9 
     py_correct = np.allclose(out_mtx_py, expected_py, rtol=1e-5, atol=1e-5)
 
     results.append(("0_python_naive", py_gflops, py_elapsed, py_correct))
@@ -261,13 +261,13 @@ if __name__ == "__main__":
         prev_elapsed = elapsed
 
     print(divider)
-    with open('fw_simd_3.asm', "w", encoding="utf-8") as out:
+    with open('./asm-files/fw_simd_3.asm', "w", encoding="utf-8") as out:
         out.write(list(fw_simd_3.inspect_asm().values())[0])
-    with open('fw_parallel_i_4.asm', "w", encoding="utf-8") as out:
+    with open('./asm-files/fw_parallel_i_4.asm', "w", encoding="utf-8") as out:
         out.write(list(fw_parallel_i_4.inspect_asm().values())[0])
-    with open('update_block.asm', "w", encoding="utf-8") as out:
+    with open('./asm-files/update_block.asm', "w", encoding="utf-8") as out:
         out.write(list(update_block.inspect_asm().values())[0])
-    with open('fw_blocked_more_par_6.asm', "w", encoding="utf-8") as out:
+    with open('./asm-files/fw_blocked_more_par_6.asm', "w", encoding="utf-8") as out:
         out.write(list(fw_blocked_more_par_6.inspect_asm().values())[0])
 
     # Plotting Output
