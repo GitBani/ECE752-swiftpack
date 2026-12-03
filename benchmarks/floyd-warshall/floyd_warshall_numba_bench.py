@@ -18,6 +18,7 @@ BLOCK_SIZE = 32
 BLOCK_SIZE_L2 = 128
 BLOCK_SIZE_L1 = 32
 
+
 # ---------------------------------------------------------
 # Baseline 0: Pure Python Naive Floyd-Warshall
 # ---------------------------------------------------------
@@ -27,7 +28,10 @@ def fw_python_0(adj_mtx, shortest_paths):
     for k in range(n):
         for i in range(n):
             for j in range(n):
-                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
+                shortest_paths[i, j] = min(
+                    shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j]
+                )
+
 
 # ---------------------------------------------------------
 # Baseline 1: Naive Floyd Warshall in Numba
@@ -39,7 +43,10 @@ def fw_numba_1(adj_mtx, shortest_paths):
     for k in range(n):
         for i in range(n):
             for j in range(n):
-                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
+                shortest_paths[i, j] = min(
+                    shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j]
+                )
+
 
 # ---------------------------------------------------------
 # Baseline 2: Optimization Flags for Backend
@@ -51,7 +58,10 @@ def fw_opt_flags_2(adj_mtx, shortest_paths):
     for k in range(n):
         for i in range(n):
             for j in range(n):
-                shortest_paths[i, j] = min(shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j])
+                shortest_paths[i, j] = min(
+                    shortest_paths[i, k] + shortest_paths[k, j], shortest_paths[i, j]
+                )
+
 
 # ---------------------------------------------------------
 # Baseline 3: Vectorized
@@ -68,6 +78,7 @@ def fw_simd_3(adj_mtx, shortest_paths):
             for j in range(n):
                 rowi[j] = min(spik + rowk[j], rowi[j])
 
+
 # ---------------------------------------------------------
 # Baseline 4: Parallel Loop Versions
 # ---------------------------------------------------------
@@ -82,6 +93,7 @@ def fw_parallel_i_4(adj_mtx, shortest_paths):
             rowi = shortest_paths[i, :]
             for j in range(n):
                 rowi[j] = min(spik + rowk[j], rowi[j])
+
 
 # ---------------------------------------------------------
 # Baseline 5: Blocked (Tiled) Parallel I Code
@@ -104,6 +116,7 @@ def update_block(shortest_paths, i_block, j_block, k_block):
             for j in range(j_start, j_end):
                 rowi[j - j_start] = min(spik + rowk[j - j_start], rowi[j - j_start])
 
+
 @njit(parallel=True, fastmath=True)
 def fw_blocked_5(adj_mtx, shortest_paths):
     n = adj_mtx.shape[0]
@@ -116,8 +129,8 @@ def fw_blocked_5(adj_mtx, shortest_paths):
         # update blocks in same row/col as this the diagonal block
         for b in prange(num_blocks):
             if b != kb:
-                update_block(shortest_paths, kb, b, kb) # row
-                update_block(shortest_paths, b, kb, kb) # col
+                update_block(shortest_paths, kb, b, kb)  # row
+                update_block(shortest_paths, b, kb, kb)  # col
 
         # update remaining blocks
         for ib in prange(num_blocks):
@@ -125,6 +138,7 @@ def fw_blocked_5(adj_mtx, shortest_paths):
                 for jb in range(num_blocks):
                     if jb != kb:
                         update_block(shortest_paths, ib, jb, kb)
+
 
 # ---------------------------------------------------------
 # Baseline 6: More parallelism for blocks (fail)
@@ -155,6 +169,7 @@ def fw_blocked_more_par_6(adj_mtx, shortest_paths):
                     if jb != kb:
                         update_block(shortest_paths, ib, jb, kb)
 
+
 # ---------------------------------------------------------
 # Execution & Benchmarking Routine
 # ---------------------------------------------------------
@@ -167,12 +182,12 @@ def run_benchmark(matrix_size=512):
     base = np.abs(np.random.randn(N, N))
     p = np.random.randn(N)
     in_mtx = (base + p[:, None] - p[None, :]).astype(np.float64)
-    np.fill_diagonal(in_mtx, 0.0)  
+    np.fill_diagonal(in_mtx, 0.0)
     out_mtx = np.zeros((N, N), dtype=np.float64)
 
     # Compute ground truth reference solution for correctness verification
     expected = floyd_warshall(in_mtx)
-    total_flops = N ** 3
+    total_flops = N**3
 
     def measure(fn, warmup=True, reps=9):
         out_mtx.fill(0.0)
@@ -197,13 +212,15 @@ def run_benchmark(matrix_size=512):
 
     # 0. Pure Python (Run on a smaller dimension if N is large to prevent lockups)
     N_py = N
-    in_mtx_py, out_mtx_py = in_mtx[:N_py, :N_py].copy(), np.zeros((N_py, N_py), dtype=np.float64)
+    in_mtx_py, out_mtx_py = in_mtx[:N_py, :N_py].copy(), np.zeros(
+        (N_py, N_py), dtype=np.float64
+    )
     expected_py = floyd_warshall(in_mtx_py)
 
     t0 = time.perf_counter()
     fw_python_0(in_mtx_py, out_mtx_py)
     py_elapsed = time.perf_counter() - t0
-    py_gflops = (N_py ** 3) / py_elapsed / 1e9 
+    py_gflops = (N_py**3) / py_elapsed / 1e9
     py_correct = np.allclose(out_mtx_py, expected_py, rtol=1e-5, atol=1e-5)
 
     results.append(("0_python_naive", py_gflops, py_elapsed, py_correct))
@@ -224,6 +241,7 @@ def run_benchmark(matrix_size=512):
 
     return results
 
+
 # ---------------------------------------------------------
 # Formatting and Output Execution
 # ---------------------------------------------------------
@@ -237,7 +255,9 @@ if __name__ == "__main__":
     else:
         N_input = 512
 
-    print(f"\nRunning Floyd Warshall Benchmarks for Matrix Size {N_input}x{N_input}...\n")
+    print(
+        f"\nRunning Floyd Warshall Benchmarks for Matrix Size {N_input}x{N_input}...\n"
+    )
     benchmark_data = run_benchmark(N_input)
 
     py_elapsed = benchmark_data[0][2]  # Reference execution time for pure Python naive
@@ -257,17 +277,19 @@ if __name__ == "__main__":
         rel_speedup = (prev_elapsed / elapsed) if prev_elapsed is not None else 1.0
         status = "PASS" if is_correct else "FAIL"
 
-        print(f"| {name:<33} | {gflops:10.3f} | {abs_speedup:12.2f}x | {rel_speedup:12.2f}x | {status:<8} |")
+        print(
+            f"| {name:<33} | {gflops:10.3f} | {abs_speedup:12.2f}x | {rel_speedup:12.2f}x | {status:<8} |"
+        )
         prev_elapsed = elapsed
 
     print(divider)
-    with open('./asm-files/fw_simd_3.asm', "w", encoding="utf-8") as out:
+    with open("./asm-files/fw_simd_3.asm", "w", encoding="utf-8") as out:
         out.write(list(fw_simd_3.inspect_asm().values())[0])
-    with open('./asm-files/fw_parallel_i_4.asm', "w", encoding="utf-8") as out:
+    with open("./asm-files/fw_parallel_i_4.asm", "w", encoding="utf-8") as out:
         out.write(list(fw_parallel_i_4.inspect_asm().values())[0])
-    with open('./asm-files/update_block.asm', "w", encoding="utf-8") as out:
+    with open("./asm-files/update_block.asm", "w", encoding="utf-8") as out:
         out.write(list(update_block.inspect_asm().values())[0])
-    with open('./asm-files/fw_blocked_more_par_6.asm', "w", encoding="utf-8") as out:
+    with open("./asm-files/fw_blocked_more_par_6.asm", "w", encoding="utf-8") as out:
         out.write(list(fw_blocked_more_par_6.inspect_asm().values())[0])
 
     # Plotting Output

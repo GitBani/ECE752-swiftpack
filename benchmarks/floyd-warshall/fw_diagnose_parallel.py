@@ -15,7 +15,6 @@ from floyd_warshall_numba_bench import (
     fw_blocked_5,
 )
 
-
 FUNCTIONS = {
     "sequential": fw_simd_3,
     "parallel": fw_parallel_i_4,
