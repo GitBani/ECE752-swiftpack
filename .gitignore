@@ -61,6 +61,9 @@ cover/
 *.asm
 *.ll
 numba-floyd-warshall-benchmark-performance.png
+*.trace/
+macos/
+environment.txt
 
 # Translations
 *.mo

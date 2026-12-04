@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PYTHON="${PYTHON:-python3}"
-DRIVER="${DRIVER:-diagnose_parallel.py}"
+DRIVER="${DRIVER:-fw_diagnose_parallel.py}"
 SIZE="${SIZE:-512}"
 REPS="${REPS:-200}"
 PERF_REPEATS="${PERF_REPEATS:-5}"
