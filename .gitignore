@@ -64,6 +64,7 @@ numba-floyd-warshall-benchmark-performance.png
 *.trace/
 macos/
 environment.txt
+benchmarks/floyd-warshall/results/plots/*.csv
 
 # Translations
 *.mo
