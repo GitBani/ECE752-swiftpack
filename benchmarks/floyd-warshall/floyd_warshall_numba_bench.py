@@ -13,10 +13,7 @@ os.environ["MKL_NUM_THREADS"] = "1"
 os.environ["OMP_NUM_THREADS"] = "1"
 
 # Default Matrix Dimensions & Block Sizes
-N = 512
-BLOCK_SIZE = 32
-BLOCK_SIZE_L2 = 128
-BLOCK_SIZE_L1 = 32
+N = 2048
 
 
 # ---------------------------------------------------------
@@ -80,10 +77,55 @@ def fw_simd_3(adj_mtx, shortest_paths):
 
 
 # ---------------------------------------------------------
-# Baseline 4: Parallel Loop Versions
+# Baseline 4: Tiling without parallelism (cache reuse)
+# ---------------------------------------------------------
+# aux function
+@njit(fastmath=True)
+def update_block(shortest_paths, i_block, j_block, k_block, block_size=16):
+    n = shortest_paths.shape[0]
+    k_start = k_block * block_size
+    k_end = min(k_start + block_size, n)
+    i_start = i_block * block_size
+    i_end = min(i_start + block_size, n)
+    j_start = j_block * block_size
+    j_end = min(j_start + block_size, n)
+    for k in range(k_start, k_end):
+        rowk = shortest_paths[k, j_start:j_end]
+        for i in range(i_start, i_end):
+            spik = shortest_paths[i, k]
+            rowi = shortest_paths[i, j_start:j_end]
+            for j in range(j_start, j_end):
+                rowi[j - j_start] = min(spik + rowk[j - j_start], rowi[j - j_start])
+
+
+@njit(fastmath=True)
+def fw_blocked_4(adj_mtx, shortest_paths, block_size=16):
+    n = adj_mtx.shape[0]
+    shortest_paths[...] = adj_mtx.copy()
+    num_blocks = ceil(n / block_size)
+    for kb in range(num_blocks):
+        # diagonal block
+        update_block(shortest_paths, kb, kb, kb)
+
+        # update blocks in same row/col as this the diagonal block
+        for b in range(num_blocks):
+            if b != kb:
+                update_block(shortest_paths, kb, b, kb)  # row
+                update_block(shortest_paths, b, kb, kb)  # col
+
+        # update remaining blocks
+        for ib in range(num_blocks):
+            if ib != kb:
+                for jb in range(num_blocks):
+                    if jb != kb:
+                        update_block(shortest_paths, ib, jb, kb)
+
+
+# ---------------------------------------------------------
+# Baseline 5: Parallel Loop Versions
 # ---------------------------------------------------------
 @njit(parallel=True, fastmath=True)
-def fw_parallel_i_4(adj_mtx, shortest_paths):
+def fw_parallel_i_5(adj_mtx, shortest_paths):
     n = adj_mtx.shape[0]
     shortest_paths[...] = adj_mtx.copy()
     for k in range(n):
@@ -96,61 +138,42 @@ def fw_parallel_i_4(adj_mtx, shortest_paths):
 
 
 # ---------------------------------------------------------
-# Baseline 5: Blocked (Tiled) Parallel I Code
+# Baseline 6: Blocked (Tiled) Parallel I Code
 # ---------------------------------------------------------
-# aux function
-@njit(fastmath=True)
-def update_block(shortest_paths, i_block, j_block, k_block):
-    n = shortest_paths.shape[0]
-    k_start = k_block * BLOCK_SIZE
-    k_end = min(k_start + BLOCK_SIZE, n)
-    i_start = i_block * BLOCK_SIZE
-    i_end = min(i_start + BLOCK_SIZE, n)
-    j_start = j_block * BLOCK_SIZE
-    j_end = min(j_start + BLOCK_SIZE, n)
-    for k in range(k_start, k_end):
-        rowk = shortest_paths[k, j_start:j_end]
-        for i in range(i_start, i_end):
-            spik = shortest_paths[i, k]
-            rowi = shortest_paths[i, j_start:j_end]
-            for j in range(j_start, j_end):
-                rowi[j - j_start] = min(spik + rowk[j - j_start], rowi[j - j_start])
-
-
 @njit(parallel=True, fastmath=True)
-def fw_blocked_5(adj_mtx, shortest_paths):
+def fw_par_blocked_6(adj_mtx, shortest_paths, block_size=32):
     n = adj_mtx.shape[0]
     shortest_paths[...] = adj_mtx.copy()
-    num_blocks = ceil(n / BLOCK_SIZE)
+    num_blocks = ceil(n / block_size)
     for kb in range(num_blocks):
         # diagonal block
-        update_block(shortest_paths, kb, kb, kb)
+        update_block(shortest_paths, kb, kb, kb, block_size)
 
         # update blocks in same row/col as this the diagonal block
         for b in prange(num_blocks):
             if b != kb:
-                update_block(shortest_paths, kb, b, kb)  # row
-                update_block(shortest_paths, b, kb, kb)  # col
+                update_block(shortest_paths, kb, b, kb, block_size)  # row
+                update_block(shortest_paths, b, kb, kb, block_size)  # col
 
         # update remaining blocks
         for ib in prange(num_blocks):
             if ib != kb:
                 for jb in range(num_blocks):
                     if jb != kb:
-                        update_block(shortest_paths, ib, jb, kb)
+                        update_block(shortest_paths, ib, jb, kb, block_size)
 
 
 # ---------------------------------------------------------
-# Baseline 6: More parallelism for blocks (fail)
+# Baseline 7: More parallelism for blocks
 # ---------------------------------------------------------
 @njit(parallel=True, fastmath=True)
-def fw_blocked_more_par_6(adj_mtx, shortest_paths):
+def fw_blocked_more_par_7(adj_mtx, shortest_paths, block_size=32):
     n = adj_mtx.shape[0]
     shortest_paths[...] = adj_mtx.copy()
-    num_blocks = ceil(n / BLOCK_SIZE)
+    num_blocks = ceil(n / block_size)
     for kb in range(num_blocks):
         # diagonal block
-        update_block(shortest_paths, kb, kb, kb)
+        update_block(shortest_paths, kb, kb, kb, block_size)
 
         # update blocks in same row/col as this the diagonal block
         m = num_blocks - 1
@@ -158,16 +181,16 @@ def fw_blocked_more_par_6(adj_mtx, shortest_paths):
             r = idx % m
             t = r if r < kb else r + 1
             if idx < m:
-                update_block(shortest_paths, kb, t, kb)
+                update_block(shortest_paths, kb, t, kb, block_size)
             else:
-                update_block(shortest_paths, t, kb, kb)
+                update_block(shortest_paths, t, kb, kb, block_size)
 
         # update remaining blocks
         for ib in prange(num_blocks):
             if ib != kb:
                 for jb in range(num_blocks):
                     if jb != kb:
-                        update_block(shortest_paths, ib, jb, kb)
+                        update_block(shortest_paths, ib, jb, kb, block_size)
 
 
 # ---------------------------------------------------------
@@ -230,9 +253,10 @@ def run_benchmark(matrix_size=512):
         fw_numba_1,
         fw_opt_flags_2,
         fw_simd_3,
-        fw_parallel_i_4,
-        fw_blocked_5,
-        fw_blocked_more_par_6,
+        fw_blocked_4,
+        fw_parallel_i_5,
+        fw_par_blocked_6,
+        fw_blocked_more_par_7,
     ]
 
     for fn in functions:
@@ -253,7 +277,7 @@ if __name__ == "__main__":
         except ValueError:
             N_input = 512
     else:
-        N_input = 512
+        N_input = N
 
     print(
         f"\nRunning Floyd Warshall Benchmarks for Matrix Size {N_input}x{N_input}...\n"
@@ -283,14 +307,16 @@ if __name__ == "__main__":
         prev_elapsed = elapsed
 
     print(divider)
-    with open("./asm-files/fw_simd_3.asm", "w", encoding="utf-8") as out:
+    with open(f"./asm-files/{fw_simd_3.__name__}.asm", "w+", encoding="utf-8") as out:
         out.write(list(fw_simd_3.inspect_asm().values())[0])
-    with open("./asm-files/fw_parallel_i_4.asm", "w", encoding="utf-8") as out:
-        out.write(list(fw_parallel_i_4.inspect_asm().values())[0])
-    with open("./asm-files/update_block.asm", "w", encoding="utf-8") as out:
+    with open(
+        f"./asm-files/{fw_parallel_i_5.__name__}.asm", "w+", encoding="utf-8"
+    ) as out:
+        out.write(list(fw_parallel_i_5.inspect_asm().values())[0])
+    with open(
+        f"./asm-files/{update_block.__name__}.asm", "w+", encoding="utf-8"
+    ) as out:
         out.write(list(update_block.inspect_asm().values())[0])
-    with open("./asm-files/fw_blocked_more_par_6.asm", "w", encoding="utf-8") as out:
-        out.write(list(fw_blocked_more_par_6.inspect_asm().values())[0])
 
     # Plotting Output
     names = [row[0] for row in benchmark_data]
