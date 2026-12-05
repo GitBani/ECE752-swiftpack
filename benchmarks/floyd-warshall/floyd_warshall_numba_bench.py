@@ -3,14 +3,11 @@ import sys
 import time
 import matplotlib.pyplot as plt
 from math import ceil
-from numba import njit, prange
+from numba import njit, prange, get_num_threads
 import numpy as np
 from scipy.sparse.csgraph import floyd_warshall
 
-# Set single-threaded execution for external BLAS libraries to ensure reproducible benchmarks
-os.environ["OPENBLAS_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
-os.environ["OMP_NUM_THREADS"] = "1"
+print("Numba threads:", get_num_threads())
 
 
 # ---------------------------------------------------------
