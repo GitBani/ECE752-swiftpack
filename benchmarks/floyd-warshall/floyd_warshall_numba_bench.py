@@ -12,9 +12,6 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
 os.environ["OMP_NUM_THREADS"] = "1"
 
-# Default Matrix Dimensions & Block Sizes
-N = 2048
-
 
 # ---------------------------------------------------------
 # Baseline 0: Pure Python Naive Floyd-Warshall
@@ -193,153 +190,318 @@ def fw_blocked_more_par_7(adj_mtx, shortest_paths, block_size=32):
                         update_block(shortest_paths, ib, jb, kb, block_size)
 
 
+# --------------------------------------------------------
+# Multi-size execution and benchmarking
 # ---------------------------------------------------------
-# Execution & Benchmarking Routine
-# ---------------------------------------------------------
-def run_benchmark(matrix_size=512):
-    global N
-    N = matrix_size
 
-    np.random.seed(42)
-    # * This creates complete graphs with possibly negative edge weights but no negative cycles and no self-loops
-    base = np.abs(np.random.randn(N, N))
-    p = np.random.randn(N)
-    in_mtx = (base + p[:, None] - p[None, :]).astype(np.float64)
-    np.fill_diagonal(in_mtx, 0.0)
-    out_mtx = np.zeros((N, N), dtype=np.float64)
+import csv
+from pathlib import Path
 
-    # Compute ground truth reference solution for correctness verification
-    expected = floyd_warshall(in_mtx)
-    total_flops = N**3
+MATRIX_SIZES = [128, 256, 512, 1024, 2048, 4096]
 
-    def measure(fn, warmup=True, reps=9):
-        out_mtx.fill(0.0)
-        if warmup:
-            fn(in_mtx, out_mtx)
+RESULTS_DIR = Path("./results")
+PLOTS_DIR = RESULTS_DIR / "plots"
+ASM_DIR = Path("./asm-files")
 
-        # Correctness check against reference matrix C_expected
-        out_mtx.fill(0.0)
+RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+PLOTS_DIR.mkdir(parents=True, exist_ok=True)
+ASM_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def repetitions_for_size(n):
+    """
+    Reduce repetitions as O(N^3) work grows.
+
+    These are measured repetitions, excluding compilation/warm-up.
+    """
+    if n <= 256:
+        return 9
+    if n <= 512:
+        return 7
+    if n <= 1024:
+        return 5
+    if n <= 2048:
+        return 3
+    return 1
+
+
+def make_complete_graph(n, seed=42):
+    """
+    Complete graph with possibly negative edges, no negative cycles,
+    and zero diagonal.
+    """
+    rng = np.random.default_rng(seed)
+
+    base = np.abs(rng.standard_normal((n, n)))
+    potential = rng.standard_normal(n)
+
+    matrix = base + potential[:, None] - potential[None, :]
+    np.fill_diagonal(matrix, 0.0)
+
+    return matrix.astype(np.float64, copy=False)
+
+
+def measure(
+    fn,
+    in_mtx,
+    out_mtx,
+    repetitions,
+    expected=None,
+    warmup=True,
+):
+    """
+    Return:
+        GFLOP/s, median seconds per call, correctness
+
+    GFLOP/s counts one floating-point addition per FW update.
+    """
+    n = in_mtx.shape[0]
+    total_flops = n**3
+
+    if warmup:
         fn(in_mtx, out_mtx)
-        is_correct = np.allclose(out_mtx, expected, rtol=1e-5, atol=1e-5)
 
+    times = []
+
+    for _ in range(repetitions):
         start = time.perf_counter()
-        for _ in range(reps):
-            out_mtx.fill(0.0)
-            fn(in_mtx, out_mtx)
-        elapsed = (time.perf_counter() - start) / reps
-        gflops = (total_flops / elapsed) / 1e9
+        fn(in_mtx, out_mtx)
+        times.append(time.perf_counter() - start)
 
-        return gflops, elapsed, is_correct
+    elapsed = float(np.median(times))
+    gflops = total_flops / elapsed / 1e9
 
+    if expected is None:
+        is_correct = True
+    else:
+        is_correct = np.allclose(
+            out_mtx,
+            expected,
+            rtol=1e-5,
+            atol=1e-5,
+        )
+
+    return gflops, elapsed, is_correct
+
+
+def run_benchmark(matrix_size):
+    n = matrix_size
+    repetitions = repetitions_for_size(n)
+
+    print(
+        f"\nRunning Floyd-Warshall benchmarks for " f"N={n}, repetitions={repetitions}"
+    )
+
+    in_mtx = make_complete_graph(n)
+    out_mtx = np.empty_like(in_mtx)
+
+    functions = []
     results = []
 
-    # 0. Pure Python (Run on a smaller dimension if N is large to prevent lockups)
-    N_py = N
-    in_mtx_py, out_mtx_py = in_mtx[:N_py, :N_py].copy(), np.zeros(
-        (N_py, N_py), dtype=np.float64
-    )
-    expected_py = floyd_warshall(in_mtx_py)
-
-    t0 = time.perf_counter()
-    fw_python_0(in_mtx_py, out_mtx_py)
-    py_elapsed = time.perf_counter() - t0
-    py_gflops = (N_py**3) / py_elapsed / 1e9
-    py_correct = np.allclose(out_mtx_py, expected_py, rtol=1e-5, atol=1e-5)
-
-    results.append(("0_python_naive", py_gflops, py_elapsed, py_correct))
-
-    # Baseline functions list
-    functions = [
-        fw_numba_1,
-        fw_opt_flags_2,
-        fw_simd_3,
-        fw_blocked_4,
-        fw_parallel_i_5,
-        fw_par_blocked_6,
-        fw_blocked_more_par_7,
-    ]
+    if n <= 256:
+        expected = floyd_warshall(in_mtx)
+        functions.append(fw_python_0)
+    else:
+        fw_simd_3(in_mtx, out_mtx)
+        expected = out_mtx.copy()
+    if n <= 512:
+        functions += [fw_numba_1, fw_opt_flags_2]
+    if n <= 2048:
+        functions += [fw_simd_3, fw_blocked_4]
+    functions += [fw_parallel_i_5, fw_par_blocked_6, fw_blocked_more_par_7]
 
     for fn in functions:
-        gflops, elapsed, is_correct = measure(fn)
-        results.append((fn.__name__, gflops, elapsed, is_correct))
+        gflops, elapsed, correct = measure(
+            fn,
+            in_mtx,
+            out_mtx,
+            repetitions,
+            expected,
+        )
+
+        results.append(
+            {
+                "N": n,
+                "implementation": fn.__name__,
+                "gflops": gflops,
+                "seconds": elapsed,
+                "correct": correct,
+                "repetitions": repetitions,
+            }
+        )
 
     return results
 
 
-# ---------------------------------------------------------
-# Formatting and Output Execution
-# ---------------------------------------------------------
-if __name__ == "__main__":
-    # Get user input for matrix dimension N
-    if len(sys.argv) > 1:
-        try:
-            N_input = int(sys.argv[1])
-        except ValueError:
-            N_input = 512
-    else:
-        N_input = N
+def print_results(results):
+    """
+    For N <= 512:
+        speedup baseline is pure Python.
 
-    print(
-        f"\nRunning Floyd Warshall Benchmarks for Matrix Size {N_input}x{N_input}...\n"
+    For N > 512:
+        speedup baseline is fw_simd_3.
+    """
+    header = (
+        f"| {'Baseline Implementation':<33} "
+        f"| {'GFLOP/s':>10} "
+        f"| {'Time (s)':>10} "
+        f"| {'Base Speedup':>12} "
+        f"| {'Rel Speedup':>12} "
+        f"| {'Correct':<8} |"
     )
-    benchmark_data = run_benchmark(N_input)
 
-    py_elapsed = benchmark_data[0][2]  # Reference execution time for pure Python naive
-
-    # Table Header Formatting
-    header = f"| {'Baseline Implementation':<33} | {'GFLOP/s':<10} | {'Abs Speedup':<12} | {'Rel Speedup':<12} | {'Correct':<8} |"
     divider = "-" * len(header)
 
     print(divider)
     print(header)
     print(divider)
 
-    prev_elapsed = None
+    baseline_elapsed = results[0]["seconds"]
+    previous_elapsed = None
 
-    for name, gflops, elapsed, is_correct in benchmark_data:
-        abs_speedup = py_elapsed / elapsed
-        rel_speedup = (prev_elapsed / elapsed) if prev_elapsed is not None else 1.0
-        status = "PASS" if is_correct else "FAIL"
+    for result in results:
+        elapsed = result["seconds"]
+
+        base_speedup = baseline_elapsed / elapsed
+
+        if previous_elapsed is None:
+            relative_speedup = 1.0
+        else:
+            relative_speedup = previous_elapsed / elapsed
+
+        status = "PASS" if result["correct"] else "FAIL"
 
         print(
-            f"| {name:<33} | {gflops:10.3f} | {abs_speedup:12.2f}x | {rel_speedup:12.2f}x | {status:<8} |"
+            f"| {result['implementation']:<33} "
+            f"| {result['gflops']:10.3f} "
+            f"| {elapsed:10.6f} "
+            f"| {base_speedup:12.2f}x "
+            f"| {relative_speedup:12.2f}x "
+            f"| {status:<8} |"
         )
-        prev_elapsed = elapsed
+
+        previous_elapsed = elapsed
 
     print(divider)
-    with open(f"./asm-files/{fw_simd_3.__name__}.asm", "w+", encoding="utf-8") as out:
-        out.write(list(fw_simd_3.inspect_asm().values())[0])
-    with open(
-        f"./asm-files/{fw_parallel_i_5.__name__}.asm", "w+", encoding="utf-8"
-    ) as out:
-        out.write(list(fw_parallel_i_5.inspect_asm().values())[0])
-    with open(
-        f"./asm-files/{update_block.__name__}.asm", "w+", encoding="utf-8"
-    ) as out:
-        out.write(list(update_block.inspect_asm().values())[0])
 
-    # Plotting Output
-    names = [row[0] for row in benchmark_data]
-    gflops_vals = [row[1] for row in benchmark_data]
 
-    plt.figure(figsize=(16, 6))
-    bars = plt.bar(names, gflops_vals, color="skyblue", edgecolor="navy")
+def save_csv(all_results):
+    output_path = RESULTS_DIR / "floyd_warshall_size_sweep.csv"
 
-    for bar in bars:
-        yval = bar.get_height()
-        plt.text(
-            bar.get_x() + bar.get_width() / 2.0,
-            yval + (0.02 * max(gflops_vals)),
-            f"{yval:.2f}",
-            ha="center",
-            va="bottom",
-            fontsize=8,
+    fieldnames = [
+        "N",
+        "implementation",
+        "gflops",
+        "seconds",
+        "correct",
+        "repetitions",
+    ]
+
+    with output_path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(all_results)
+
+    print(f"\nRaw results written to {output_path}")
+
+
+def plot_size_sweep(all_results):
+    implementations = [
+        fw_python_0.__name__,
+        fw_numba_1.__name__,
+        fw_opt_flags_2.__name__,
+        fw_simd_3.__name__,
+        fw_blocked_4.__name__,
+        fw_parallel_i_5.__name__,
+        fw_par_blocked_6.__name__,
+        fw_blocked_more_par_7.__name__,
+    ]
+
+    plt.figure(figsize=(11, 6))
+
+    for implementation in implementations:
+        matching = [
+            result
+            for result in all_results
+            if result["implementation"] == implementation
+        ]
+
+        if not matching:
+            continue
+
+        matching.sort(key=lambda result: result["N"])
+
+        sizes = [result["N"] for result in matching]
+        gflops = [result["gflops"] for result in matching]
+
+        plt.plot(
+            sizes,
+            gflops,
+            marker="o",
+            linewidth=1.8,
+            label=implementation,
         )
 
-    plt.ylabel("GFLOP/s (Higher is better)")
-    plt.title(f"Numba Floyd Warshall Benchmark Performance (N={N_input})")
-    plt.xticks(rotation=45, ha="right")
+    plt.xscale("log", base=2)
     plt.yscale("log")
-    plt.grid(True, which="both", ls="--", alpha=0.5)
+
+    plt.xticks(
+        MATRIX_SIZES,
+        [str(size) for size in MATRIX_SIZES],
+    )
+
+    plt.xlabel("Matrix size N")
+    plt.ylabel("GFLOP/s, counting one addition per update")
+    plt.title("Floyd-Warshall performance by matrix size")
+    plt.grid(True, which="both", linestyle="--", alpha=0.4)
+    plt.legend(fontsize=8)
     plt.tight_layout()
-    plt.savefig("./numba-floyd-warshall-benchmark-performance.png")
+
+    output_path = PLOTS_DIR / "floyd_warshall_size_sweep.png"
+    plt.savefig(output_path, dpi=200)
+    plt.close()
+
+    print(f"Size-sweep plot written to {output_path}")
+
+
+def write_assembly():
+    """
+    Call only after all Numba functions have been compiled.
+    """
+    functions = [
+        fw_simd_3,
+        fw_parallel_i_5,
+        update_block,
+    ]
+
+    for fn in functions:
+        signatures = fn.inspect_asm()
+
+        for index, assembly in enumerate(signatures.values()):
+            output_path = ASM_DIR / f"{fn.__name__}_{index}.asm"
+
+            with output_path.open("w", encoding="utf-8") as file:
+                file.write(assembly)
+
+
+if __name__ == "__main__":
+    # Optional command-line sizes:
+    #
+    #   python floyd_warshall_numba_bench.py
+    #   python floyd_warshall_numba_bench.py 512 1024 2048
+    #
+    if len(sys.argv) > 1:
+        matrix_sizes = [int(value) for value in sys.argv[1:]]
+    else:
+        matrix_sizes = MATRIX_SIZES
+
+    all_results = []
+
+    for matrix_size in matrix_sizes:
+        size_results = run_benchmark(matrix_size)
+        print_results(size_results)
+        all_results.extend(size_results)
+
+    save_csv(all_results)
+    plot_size_sweep(all_results)
+    write_assembly()
