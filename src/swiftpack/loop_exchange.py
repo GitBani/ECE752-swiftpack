@@ -7,9 +7,9 @@ from swiftpack.ddg import generate_ddg
 class LoopExchange(Transformation):
     """Exchanges loop ordering (e.g., swapping 'j' and 'k' loops to 'ikj') using DDG legality analysis."""
 
-    def check_legality(self, tree: ast.AST,
-                       target_loops: Tuple[str, str] = ('j',
-                                                        'k')) -> bool:
+    def check_legality(
+        self, tree: ast.AST, target_loops: Tuple[str, str] = ("j", "k")
+    ) -> bool:
         """
         Verifies the legality of interchanging two loops (l1, l2) by analyzing
         the DDG distance vectors. Swapping is legal iff no dependence vector
@@ -22,9 +22,9 @@ class LoopExchange(Transformation):
         found_l2 = False
 
         for u, _, data in ddg.edges(data=True):
-            dist = data.get('distance_vector')
+            dist = data.get("distance_vector")
             node_data = ddg.nodes[u]
-            loop_nest = node_data.get('loop_nest', [])
+            loop_nest = node_data.get("loop_nest", [])
 
             if l1 in loop_nest:
                 found_l1 = True
@@ -42,8 +42,7 @@ class LoopExchange(Transformation):
                 # Simulate interchanging the two loop levels in the distance vector
                 new_dist = list(dist)
                 if i1 < len(new_dist) and i2 < len(new_dist):
-                    new_dist[i1], new_dist[i2] = new_dist[i2], new_dist[
-                        i1]
+                    new_dist[i1], new_dist[i2] = new_dist[i2], new_dist[i1]
 
                     # Legality check: The first non-zero element in the permuted
                     # distance vector must not be negative (< 0)
@@ -70,8 +69,9 @@ class LoopExchange(Transformation):
 
         return True
 
-    def apply(self, tree: ast.AST,
-              target_loops: Tuple[str, str] = ('j', 'k')) -> ast.AST:
+    def apply(
+        self, tree: ast.AST, target_loops: Tuple[str, str] = ("j", "k")
+    ) -> ast.AST:
         """
         Applies the loop interchange transformation by reordering the matching loop nest.
         """
@@ -81,13 +81,10 @@ class LoopExchange(Transformation):
             def visit_For(self, node):
                 self.generic_visit(node)
                 # Locate loop matching l1 whose immediate body contains loop matching l2
-                if isinstance(node.target,
-                              ast.Name) and node.target.id == l1:
-                    if len(node.body) == 1 and isinstance(node.body[0],
-                                                          ast.For):
+                if isinstance(node.target, ast.Name) and node.target.id == l1:
+                    if len(node.body) == 1 and isinstance(node.body[0], ast.For):
                         inner = node.body[0]
-                        if isinstance(inner.target,
-                                      ast.Name) and inner.target.id == l2:
+                        if isinstance(inner.target, ast.Name) and inner.target.id == l2:
                             # Swap target variables to reflect interchange
                             node.target.id = l2
                             inner.target.id = l1
