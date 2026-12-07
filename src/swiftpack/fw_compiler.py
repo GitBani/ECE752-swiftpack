@@ -381,7 +381,6 @@ def test_hoister_extracts_spik():
     def fw(adj_mtx, shortest_paths):
         n = adj_mtx.shape[0]
         shortest_paths[...] = adj_mtx.copy()
-
         for k in range(n):
             for i in range(n):
                 for j in range(n):
@@ -403,11 +402,9 @@ def test_hoister_extracts_spik():
     def fw(adj_mtx, shortest_paths):
         n = adj_mtx.shape[0]
         shortest_paths[...] = adj_mtx.copy()
-
         for k in range(n):
             for i in range(n):
                 _invariant_0 = shortest_paths[i, k]
-
                 for j in range(n):
                     shortest_paths[i, j] = min(
                         _invariant_0 + shortest_paths[k, j],
@@ -451,6 +448,44 @@ def test_row_hoister_extracts_rows():
                 _row_invariant_0 = shortest_paths[i]
                 for j in range(n):
                     _row_invariant_0[j] = min(shortest_paths[i, k] + _row_invariant_1[j], _row_invariant_0[j])
+    """
+
+    assert normalize_source(result) == normalize_source(expected)
+
+
+def test_both_hoists():
+    source = """
+    def fw(adj_mtx, shortest_paths):
+        n = adj_mtx.shape[0]
+        shortest_paths[...] = adj_mtx.copy()
+        for k in range(n):
+            for i in range(n):
+                for j in range(n):
+                    shortest_paths[i, j] = min(
+                        shortest_paths[i, k] + shortest_paths[k, j],
+                        shortest_paths[i, j],
+                    )
+    """
+
+    tree = ast.parse(textwrap.dedent(source))
+
+    transformed = RowHoister().visit(Hoister.visit(tree))
+    ast.fix_missing_locations(transformed)
+
+    compile(transformed, filename="<both-hoisted>", mode="exec")
+    result = ast.unparse(transformed)
+
+    expected = """
+    def fw(adj_mtx, shortest_paths):
+        n = adj_mtx.shape[0]
+        shortest_paths[...] = adj_mtx.copy()
+        for k in range(n):
+            _row_invariant_1 = shortest_paths[k]
+            for i in range(n):
+                _row_invariant_0 = shortest_paths[i]
+                _invariant_0 = shortest_paths[i, k]
+                for j in range(n):
+                    _row_invariant_0[j] = min(_invariant_0 + _row_invariant_1[j], _row_invariant_0[j])
     """
 
     assert normalize_source(result) == normalize_source(expected)
