@@ -1,12 +1,9 @@
 import ast
 import copy
-import textwrap
-from typing import Dict, List
-from transformation import Transformation
+from dataclasses import dataclass
 from pprint import pprint
-
-import ast
-import copy
+import textwrap
+from transformation import Transformation
 
 
 class NameUseFinder(ast.NodeVisitor):
@@ -174,17 +171,25 @@ class Hoisting(Transformation):
         raise NotImplementedError
 
 
+@dataclass(frozen=True, order=True)
+class RowAccessKey:
+    array_id: str
+    row_id: str
+    col_id: str
+
+
 class RowInvariantSubscriptFinder(ast.NodeVisitor):
     """
-    Find loaded array subscripts whose row index does not use the given
-    loop variable (but column index does).
+    Find array accesses whose row index does not use the given loop
+    variable, but whose column index does.
 
+    Load and Store occurrences produce the same RowAccessKey.
     Nested loops are treated as boundaries.
     """
 
     def __init__(self, loop_var_id: str) -> None:
         self.loop_var_id = loop_var_id
-        self.candidates: dict[str, ast.Subscript] = {}
+        self.candidates: set[RowAccessKey] = set()
 
     def visit_For(self, node: ast.For) -> None:
         # Do not analyze inside a nested loop while processing
@@ -192,31 +197,49 @@ class RowInvariantSubscriptFinder(ast.NodeVisitor):
         return
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        if isinstance(node.slice, ast.Tuple):
-            row_var = node.slice.elts[0]
-            col_var = node.slice.elts[1]
+        if not isinstance(node.value, ast.Name):
+            return
 
-            if row_var.id != self.loop_var_id and col_var.id == self.loop_var_id:
-                self.candidates[row_var.id] = node
+        if not isinstance(node.slice, ast.Tuple):
+            return
+
+        if len(node.slice.elts) != 2:
+            return
+
+        row_var = node.slice.elts[0]
+        col_var = node.slice.elts[1]
+
+        if not isinstance(row_var, ast.Name):
+            return
+
+        if not isinstance(col_var, ast.Name):
+            return
+
+        if row_var.id != self.loop_var_id and col_var.id == self.loop_var_id:
+            self.candidates.add(
+                RowAccessKey(
+                    array_id=node.value.id,
+                    row_id=row_var.id,
+                    col_id=col_var.id,
+                )
+            )
 
 
 class RowSubscriptReplacer(ast.NodeTransformer):
     """
-    Replace occurrences of one specific subscript expression with a
-    hoisted row.
+    Replace every Load or Store matching a RowAccessKey with an access
+    through the hoisted row.
 
-    Nested loops are treated as boundaries.
+    The original access context is preserved.
     """
 
     def __init__(
         self,
-        candidate: ast.Subscript,
+        candidate: RowAccessKey,
         temporary_name: str,
-        col_loop_var_id: str,
     ) -> None:
         self.candidate = candidate
         self.temporary_name = temporary_name
-        self.col_loop_var_id = col_loop_var_id
 
     def visit_For(self, node: ast.For) -> ast.For:
         # Do not replace expressions inside nested loops while processing
@@ -224,11 +247,28 @@ class RowSubscriptReplacer(ast.NodeTransformer):
         return node
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
-        if (
-            node.value.id == self.candidate.value.id
-            and node.slice.elts[0].id == self.candidate.slice.elts[0].id
-            and node.slice.elts[1].id == self.candidate.slice.elts[1].id
-        ):
+        if not isinstance(node.value, ast.Name):
+            return self.generic_visit(node)
+
+        if not isinstance(node.slice, ast.Tuple):
+            return self.generic_visit(node)
+
+        if len(node.slice.elts) != 2:
+            return self.generic_visit(node)
+
+        row_var = node.slice.elts[0]
+        col_var = node.slice.elts[1]
+
+        if not (isinstance(row_var, ast.Name) and isinstance(col_var, ast.Name)):
+            return self.generic_visit(node)
+
+        node_key = RowAccessKey(
+            array_id=node.value.id,
+            row_id=row_var.id,
+            col_id=col_var.id,
+        )
+
+        if node_key == self.candidate:
             return ast.copy_location(
                 ast.Subscript(
                     value=ast.Name(
@@ -236,10 +276,10 @@ class RowSubscriptReplacer(ast.NodeTransformer):
                         ctx=ast.Load(),
                     ),
                     slice=ast.Name(
-                        id=self.col_loop_var_id,
+                        id=self.candidate.col_id,
                         ctx=ast.Load(),
                     ),
-                    ctx=node.ctx,
+                    ctx=copy.deepcopy(node.ctx),
                 ),
                 node,
             )
@@ -257,10 +297,12 @@ class RowHoister(ast.NodeTransformer):
         self.temporary_counter += 1
         return name
 
-    def visit_For(self, node: ast.For) -> ast.For | list[ast.stmt]:
-        # Only support loops with a simple induction variable.
+    def visit_For(
+        self,
+        node: ast.For,
+    ) -> ast.For | list[ast.stmt]:
+
         if not isinstance(node.target, ast.Name):
-            # Process nested loops first.
             self.generic_visit(node)
             return node
 
@@ -272,18 +314,33 @@ class RowHoister(ast.NodeTransformer):
 
         finder = RowInvariantSubscriptFinder(loop_var_id)
         for stmt in node.body:
-            if not isinstance(stmt, ast.For):
-                finder.visit(stmt)
+            finder.visit(stmt)
 
-        for candidate_loop_var_id, candidate in finder.candidates.items():
+        # A set has no semantic discovery order. Sorting makes temporary
+        # naming and source-output tests deterministic.
+        for candidate in sorted(finder.candidates):
+            target_for = self.loop_var_to_node_map.get(candidate.row_id)
+
+            # Only hoist when the row selector belongs to a known loop.
+            if target_for is None:
+                continue
+
             temporary_name = self.new_temporary_name()
 
-            hoisted_row = copy.deepcopy(candidate)
-            # Replace tuple slice with the row var
-            hoisted_row.slice = copy.deepcopy(hoisted_row.slice.elts[0])
-            hoisted_row.ctx = ast.Load()
+            # Construct array[row] directly. It is always a read because
+            # this expression is the RHS of the alias assignment.
+            hoisted_row = ast.Subscript(
+                value=ast.Name(
+                    id=candidate.array_id,
+                    ctx=ast.Load(),
+                ),
+                slice=ast.Name(
+                    id=candidate.row_id,
+                    ctx=ast.Load(),
+                ),
+                ctx=ast.Load(),
+            )
 
-            hoisted_row_target_for = self.loop_var_to_node_map[candidate_loop_var_id]
             hoisted_row_assignment = ast.Assign(
                 targets=[
                     ast.Name(
@@ -293,22 +350,22 @@ class RowHoister(ast.NodeTransformer):
                 ],
                 value=hoisted_row,
             )
-            ast.copy_location(hoisted_row_assignment, hoisted_row_target_for)
 
-            hoisted_row_target_for.body = [
-                hoisted_row_assignment
-            ] + hoisted_row_target_for.body
+            ast.copy_location(
+                hoisted_row_assignment,
+                target_for,
+            )
+            target_for.body = [
+                hoisted_row_assignment,
+                *target_for.body,
+            ]
 
             replacer = RowSubscriptReplacer(
-                candidate,
-                temporary_name,
-                loop_var_id,
+                candidate=candidate,
+                temporary_name=temporary_name,
             )
 
-            node.body = [
-                replacer.visit(stmt) if not isinstance(stmt, ast.For) else stmt
-                for stmt in node.body
-            ]
+            node.body = [replacer.visit(stmt) for stmt in node.body]
 
         return node
 
