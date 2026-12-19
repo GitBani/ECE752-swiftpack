@@ -14,7 +14,7 @@ Suppose there are three cities:
 
 ![Example 1](../images/fw-ex1.svg)
 
-Initially, the best known route from A to C is the direct road, which costs 10. But there's another possibility: travel from A to B then from B to C, which costs 6. Going through B is cheaper than going directly from A to C. 
+Initially, the best known route from A to C is the direct road, which costs 10. But there's another possibility: travel from A to B then from B to C, which costs 6. Going through B is cheaper than going directly from A to C.
 
 That is the entire intuition behind Floyd–Warshall: For every pair of cities, ask whether travelling through another city gives you a cheaper route.
 
@@ -27,7 +27,7 @@ For every pair of cities $i$ and $j$, we compare two possibilities:
 1. The best route from $i$ to $j$ that we've found so far.
 2. A route that travels from $i$ to $k$, then from $k$ to $j$.
 
-We keep whichever is cheaper. Thus, we have: 
+We keep whichever is cheaper. Thus, we have:
 $$D[i][j] = \min(D[i][j], D[i][k] + D[k][j])$$
 
 Input to the algorithm is a matrix where element $(i,j)$ stores the edge weight of node $i$ to node $j$. The ouput is a distance matrix where element $(i,j)$ stores the shortest path distance from node $i$ to node $j$.
@@ -60,7 +60,7 @@ for k in range(n):
 
 ### Roofline Model
 
-As expected, Floyd-Warshall is memory bound. There are 4 memory accesses for every single FLOP (and addition). Note that the minimum operator does not count towards FLOPs
+Naive Floyd-Warshall is memory bound. Tiling improves cache reuse, and shifts it to compute-bound.
 
 ![Roofline Class](../../demos/roofline_output/roofline_class.svg)
 

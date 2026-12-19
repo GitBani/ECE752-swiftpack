@@ -4,11 +4,10 @@ set -euo pipefail
 PYTHON="${PYTHON:-$(command -v python3)}"
 DRIVER="${DRIVER:-fw_diagnose_parallel.py}"
 
-SIZE="${SIZE:-512}"
+SIZE="${SIZE:-2048}"
 REPS="${REPS:-10}"
 
-BOTTLENECK_TEMPLATE="${BOTTLENECK_TEMPLATE:-CPU Counters}"
-CACHE_TEMPLATE="${CACHE_TEMPLATE:-ARM L1D Read Miss Counters}"
+TEMPLATE="${TEMPLATE:-Stalls-and-cache}"
 
 IMPLEMENTATIONS=(
     sequential
@@ -17,12 +16,8 @@ IMPLEMENTATIONS=(
     parallel-blocked
 )
 
-RESULT_ROOT="results/macos"
-BOTTLENECK_DIR="${RESULT_ROOT}/bottlenecks"
-CACHE_DIR="${RESULT_ROOT}/cache_misses"
-
-mkdir -p "$BOTTLENECK_DIR"
-mkdir -p "$CACHE_DIR"
+RESULT_DIR="results/macos"
+mkdir -p "$RESULT_DIR"
 
 {
     echo "date=$(date -Iseconds)"
@@ -33,11 +28,10 @@ mkdir -p "$CACHE_DIR"
     echo "driver=$DRIVER"
     echo "size=$SIZE"
     echo "repetitions=$REPS"
-    echo "bottleneck_template=$BOTTLENECK_TEMPLATE"
-    echo "cache_template=$CACHE_TEMPLATE"
+    echo "template=$TEMPLATE"
     echo
     system_profiler SPHardwareDataType
-} > "${RESULT_ROOT}/environment_N${SIZE}.txt"
+} > "${RESULT_DIR}/environment_N${SIZE}.txt"
 
 run_trace() {
     local implementation="$1"
@@ -59,20 +53,13 @@ run_trace() {
 }
 
 for implementation in "${IMPLEMENTATIONS[@]}"; do
-    echo "=== N=$SIZE, $implementation: CPU bottlenecks ==="
+    echo "=== N=$SIZE, $implementation ==="
 
     run_trace \
         "$implementation" \
-        "$BOTTLENECK_TEMPLATE" \
-        "${BOTTLENECK_DIR}/${implementation}_N${SIZE}.trace"
-
-    echo "=== N=$SIZE, $implementation: L1D cache misses ==="
-
-    run_trace \
-        "$implementation" \
-        "$CACHE_TEMPLATE" \
-        "${CACHE_DIR}/${implementation}_N${SIZE}.trace"
+        "$TEMPLATE" \
+        "${RESULT_DIR}/${implementation}_N${SIZE}.trace"
 done
 
 echo
-echo "All N=$SIZE traces saved under: ${RESULT_ROOT}/"
+echo "All N=$SIZE traces saved under: ${RESULT_DIR}/"

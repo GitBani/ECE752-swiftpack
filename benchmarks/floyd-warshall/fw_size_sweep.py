@@ -28,7 +28,7 @@ print("Numba threads:", get_num_threads())
 import csv
 from pathlib import Path
 
-MATRIX_SIZES = [128, 256, 512, 1024, 2048, 4096]
+MATRIX_SIZES = [128, 256, 512, 1024, 2048, 4096, 8192]
 
 RESULTS_DIR = Path("./results")
 PLOTS_DIR = RESULTS_DIR / "plots"
@@ -46,13 +46,11 @@ def repetitions_for_size(n):
     These are measured repetitions, excluding compilation/warm-up.
     """
     if n <= 256:
-        return 9
-    if n <= 512:
-        return 7
-    if n <= 1024:
         return 5
-    if n <= 2048:
+    if n <= 512:
         return 3
+    if n <= 1024:
+        return 2
     return 1
 
 
@@ -162,7 +160,7 @@ def print_results(results):
         f"| {'Time (s)':>10} "
         f"| {'Base Speedup':>12} "
         f"| {'Rel Speedup':>12} "
-        f"| {'Correct':<8} |"
+        f"| {'Correct':<8}|"
     )
 
     divider = "-" * len(header)
@@ -279,26 +277,6 @@ def plot_size_sweep(all_results):
     print(f"Size-sweep plot written to {output_path}")
 
 
-def write_assembly():
-    """
-    Call only after all Numba functions have been compiled.
-    """
-    functions = [
-        fw_simd_3,
-        fw_parallel_i_5,
-        update_block,
-    ]
-
-    for fn in functions:
-        signatures = fn.inspect_asm()
-
-        for index, assembly in enumerate(signatures.values()):
-            output_path = ASM_DIR / f"{fn.__name__}_{index}.asm"
-
-            with output_path.open("w", encoding="utf-8") as file:
-                file.write(assembly)
-
-
 if __name__ == "__main__":
     # Optional command-line sizes:
     #
@@ -319,4 +297,3 @@ if __name__ == "__main__":
 
     save_csv(all_results)
     plot_size_sweep(all_results)
-    write_assembly()
