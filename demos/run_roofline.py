@@ -122,8 +122,8 @@ KERNELS = {
                         bytes=lambda n, g: 24 * n**2,  # data read and written; corr written
                         ws=lambda n, g: 16 * n**2),
     "floyd_warshall": dict(label="FLOYD-WARSHALL", student="Malko-Bani",
-                           aliases=["floydwarshall", "fw"], n=512, unit="OP",
-                           flops=lambda n, g: 2 * n**3,  # add + compare, counted as operations
+                           aliases=["floydwarshall", "fw"], n=512,
+                           flops=lambda n, g: n**3,  # single addition, compare not counted as operation
                            bytes=lambda n, g: 16 * n**3,  # the path matrix streams once per k step
                            ws=lambda n, g: 8 * n**2),
 }

@@ -188,6 +188,18 @@ def fw_blocked_more_par_7(adj_mtx, shortest_paths, block_size=32):
 # ---------------------------------------------------------
 # Execution & Benchmarking Routine
 # ---------------------------------------------------------
+
+# tile edge used by each blocked baseline (keep in sync with the defaults above)
+_BLOCK = {"fw_blocked_4": 16, "fw_par_blocked_6": 32, "fw_blocked_more_par_7": 32}
+
+
+def roofline_bytes(name, n):
+    if name.startswith("0_python"):
+        return None  # runner gives Python rows the start row's AI
+    b = _BLOCK.get(name)
+    return 16 * n**3 / b if b else 16 * n**3
+
+
 def make_complete_graph(n, seed=42):
     """
     Complete graph with possibly negative edges, no negative cycles,

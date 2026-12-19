@@ -280,6 +280,61 @@ def _peak_kernels():
     return peak_serial, peak_parallel
 
 
+def _peak_addmin_kernels():
+    from numba import njit, prange
+    import numpy as np
+
+    # Peak ops/s for the Floyd-Warshall mix: one add and one min per counted op
+    # (the same op the benchmark counts: min(a + b, c) = 1). Same design as the
+    # FMA kernel: a, b are arguments so nothing folds; 256 doubles stay in L1.
+    @njit(fastmath=True)
+    def am_serial(x, a, b, passes):
+        n = x.shape[0]
+        for _ in range(passes):
+            for i in range(n):
+                v = x[i]
+                v = min(v + a, b)
+                v = min(v + a, b)
+                v = min(v + a, b)
+                v = min(v + a, b)
+                v = min(v + a, b)
+                v = min(v + a, b)
+                v = min(v + a, b)
+                v = min(v + a, b)
+                x[i] = v
+        s = 0.0
+        for i in range(n):
+            s += x[i]
+        return s
+
+    @njit(parallel=True, fastmath=True)
+    def am_parallel(X, a, b, passes):
+        T = X.shape[0]
+        sums = np.zeros(T)
+        for t in prange(T):
+            row = X[t]
+            n = row.shape[0]
+            for _ in range(passes):
+                for i in range(n):
+                    v = row[i]
+                    v = min(v + a, b)
+                    v = min(v + a, b)
+                    v = min(v + a, b)
+                    v = min(v + a, b)
+                    v = min(v + a, b)
+                    v = min(v + a, b)
+                    v = min(v + a, b)
+                    v = min(v + a, b)
+                    row[i] = v
+            s = 0.0
+            for i in range(n):
+                s += row[i]
+            sums[t] = s
+        return sums.sum()
+
+    return am_serial, am_parallel
+
+
 def _stream_kernels():
     from numba import njit, prange
 
@@ -368,6 +423,27 @@ def measure_machine(info, l3_instance_mb, log=print):
     best = min(_timed(peak_parallel, X, a, b, passes) for _ in range(3))
     m["peak_all"] = 16.0 * 256 * passes * max_threads / best / 1e9
     log(f"  peak: {m['peak_1']:.1f} GFLOP/s 1 core, {m['peak_all']:.1f} all cores")
+
+    # Peak ops/s for the add + min mix (Floyd-Warshall); 8 counted ops per element per pass
+    am_serial, am_parallel = _peak_addmin_kernels()
+    ra, rb = 1e-7, 1e9
+    x = np.ones(256)
+    am_serial(x, ra, rb, 10)
+    p2 = 2000
+    while True:
+        t = time.perf_counter()
+        am_serial(x, ra, rb, p2)
+        dt = time.perf_counter() - t
+        if dt >= 0.2:
+            break
+        p2 = int(p2 * max(2.0, 0.25 / max(dt, 1e-6)))
+    best = min(_timed(am_serial, x, ra, rb, p2) for _ in range(3))
+    m["peak_op_1"] = 8.0 * 256 * p2 / best / 1e9
+    X = np.ones((max_threads, 256 + 8))[:, :256].copy()
+    am_parallel(X, ra, rb, 10)
+    best = min(_timed(am_parallel, X, ra, rb, p2) for _ in range(3))
+    m["peak_op_all"] = 8.0 * 256 * p2 * max_threads / best / 1e9
+    log(f"  peak (add+min): {m['peak_op_1']:.1f} Gop/s 1 core, {m['peak_op_all']:.1f} all cores")
 
     # DRAM bandwidth: arrays far larger than L3
     daxpy_serial, daxpy_parallel, sum_serial, sum_parallel = _stream_kernels()
@@ -458,7 +534,8 @@ def load_machine(out_dir=DEFAULT_OUT, remeasure=False, l3_mb=None, cached_only=F
         profile["l3_instance_mb"] = None
 
     # reuse the cached roofs only if they come from this machine and have every field
-    if (saved and saved.get("key") == key and (saved.get("measured") or {}).get("dram_read_all")
+    if (saved and saved.get("key") == key and (saved.get("measured") or {}).get("dram_read_all") 
+            and (saved.get("measured") or {}).get("peak_op_all")
             and not remeasure):
         profile["measured"] = saved["measured"]
         profile["measured_at"] = saved.get("measured_at")
@@ -514,9 +591,14 @@ def build_roofs(machine, peak_gflops=None, bandwidth=None, read_bandwidth=None, 
                      l3_bandwidth=l3_bandwidth)
     roofs = {}
     for c in ("1", "all"):
-        peak, src = meas.get(f"peak_{c}"), "measured"
-        if peak_source == "theoretical" or not peak:
-            peak, src = theo.get(c), "theoretical"
+        if peak_source == "addmin":
+            peak, src = meas.get(f"peak_op_{c}"), "measured, add+min"
+            if not peak:
+                raise SystemExit("No add+min peak saved: run python demos/roofline.py --remeasure once.")
+        else:
+            peak, src = meas.get(f"peak_{c}"), "measured"
+            if peak_source == "theoretical" or not peak:
+                peak, src = theo.get(c), "theoretical"
         roofs[c] = dict(peak=peak, peak_src=src, theo=theo.get(c),
                         dram=meas.get(f"dram_{c}"), dram_src="measured",
                         dram_read=meas.get(f"dram_read_{c}"), dram_read_src="measured",
@@ -561,7 +643,7 @@ def add_machine_args(parser):
     machine.add_argument("--l3-bandwidth", metavar="GBS[,ALL]", help="L3 GB/s")
     machine.add_argument("--l3-mb", type=float, metavar="MB",
                          help="L3 size of one instance (e.g. 32 per CCD on a Ryzen 5900X)")
-    machine.add_argument("--peak-source", choices=["measured", "theoretical"], default="measured",
+    machine.add_argument("--peak-source", choices=["measured", "theoretical", "addmin"], default="measured",
                          help="which peak to use as the roof (default: measured)")
     return machine
 
