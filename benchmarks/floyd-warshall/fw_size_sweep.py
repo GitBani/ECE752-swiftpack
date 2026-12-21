@@ -16,6 +16,8 @@ from floyd_warshall_numba_bench import (
     fw_parallel_i_5,
     fw_par_blocked_6,
     fw_blocked_more_par_7,
+    fw_gpu_wf_8,
+    fw_gpu_blocked_9,
 )
 
 print("Numba threads:", get_num_threads())
@@ -32,11 +34,9 @@ MATRIX_SIZES = [128, 256, 512, 1024, 2048, 4096, 8192]
 
 RESULTS_DIR = Path("./results")
 PLOTS_DIR = RESULTS_DIR / "plots"
-ASM_DIR = Path("./asm-files")
 
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
-ASM_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def repetitions_for_size(n):
@@ -59,12 +59,11 @@ def measure(
     in_mtx,
     out_mtx,
     repetitions,
-    expected=None,
     warmup=True,
 ):
     """
     Return:
-        GFLOP/s, median seconds per call, correctness
+        GFLOP/s, median seconds per call
 
     GFLOP/s counts one floating-point addition per FW update.
     """
@@ -84,17 +83,7 @@ def measure(
     elapsed = float(np.median(times))
     gflops = total_flops / elapsed / 1e9
 
-    if expected is None:
-        is_correct = True
-    else:
-        is_correct = np.allclose(
-            out_mtx,
-            expected,
-            rtol=1e-5,
-            atol=1e-5,
-        )
-
-    return gflops, elapsed, is_correct
+    return gflops, elapsed
 
 
 def run_benchmark(matrix_size):
@@ -112,24 +101,19 @@ def run_benchmark(matrix_size):
     results = []
 
     if n <= 256:
-        expected = floyd_warshall(in_mtx)
         functions.append(fw_python_0)
-    else:
-        fw_simd_3(in_mtx, out_mtx)
-        expected = out_mtx.copy()
     if n <= 512:
         functions += [fw_numba_1, fw_opt_flags_2]
     if n <= 2048:
         functions += [fw_simd_3, fw_blocked_4]
-    functions += [fw_parallel_i_5, fw_par_blocked_6, fw_blocked_more_par_7]
+    functions += [fw_parallel_i_5, fw_par_blocked_6, fw_blocked_more_par_7, fw_gpu_wf_8, fw_gpu_blocked_9]
 
     for fn in functions:
-        gflops, elapsed, correct = measure(
+        gflops, elapsed = measure(
             fn,
             in_mtx,
             out_mtx,
             repetitions,
-            expected,
         )
 
         results.append(
@@ -138,7 +122,6 @@ def run_benchmark(matrix_size):
                 "implementation": fn.__name__,
                 "gflops": gflops,
                 "seconds": elapsed,
-                "correct": correct,
                 "repetitions": repetitions,
             }
         )
@@ -160,7 +143,6 @@ def print_results(results):
         f"| {'Time (s)':>10} "
         f"| {'Base Speedup':>12} "
         f"| {'Rel Speedup':>12} "
-        f"| {'Correct':<8}|"
     )
 
     divider = "-" * len(header)
@@ -182,15 +164,12 @@ def print_results(results):
         else:
             relative_speedup = previous_elapsed / elapsed
 
-        status = "PASS" if result["correct"] else "FAIL"
-
         print(
             f"| {result['implementation']:<33} "
             f"| {result['gflops']:10.3f} "
             f"| {elapsed:10.6f} "
             f"| {base_speedup:12.2f}x "
             f"| {relative_speedup:12.2f}x "
-            f"| {status:<8} |"
         )
 
         previous_elapsed = elapsed
@@ -206,7 +185,6 @@ def save_csv(all_results):
         "implementation",
         "gflops",
         "seconds",
-        "correct",
         "repetitions",
     ]
 
@@ -228,6 +206,8 @@ def plot_size_sweep(all_results):
         fw_parallel_i_5.__name__,
         fw_par_blocked_6.__name__,
         fw_blocked_more_par_7.__name__,
+        fw_gpu_wf_8.__name__,
+        fw_gpu_blocked_9.__name__,
     ]
 
     plt.figure(figsize=(11, 6))

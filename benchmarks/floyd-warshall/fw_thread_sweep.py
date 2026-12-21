@@ -89,7 +89,7 @@ def main():
     parser.add_argument(
         "--max-threads",
         type=int,
-        default=10,
+        default=8,
         help="largest Numba thread count to test",
     )
 

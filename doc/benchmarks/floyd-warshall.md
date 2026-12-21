@@ -336,19 +336,21 @@ On my laptop (MacBook M5):
 On the Nibi cluster, in the `benchmarks/floyd-warshall` directory, run:
 
 ```txt
-sbatch --job-name=fw_bench --account=def-kazem_gpu --gres=gpu:nvidia_h100_80gb_hbm3_1g.10gb:1 --cpus-per-task=8 --mem=8G --time=00:10:00 --export=ALL,NUMBA_NUM_THREADS=8 --output=%x-%j.out --wrap="python -u floyd_warshall_numba_bench.py"
+sbatch --job-name=fw_ss --account=def-kazem_gpu --gres=gpu:nvidia_h100_80gb_hbm3_1g.10gb:1 --cpus-per-task=8 --mem=8G --time=00:20:00 --export=ALL,NUMBA_NUM_THREADS=8 --output=%x-%j.out --wrap="python -u fw_size_sweep.py"
 ```
 
 ![Size sweep](../../benchmarks/floyd-warshall/results/plots/floyd_warshall_size_sweep.png)
+
+A key result from the size sweep is how well the tiled GPU implementation scales. At N = 8192, I measured 182 GFLOP/s.
 
 #### Thread Sweep
 
 On the Nibi cluster, in the `benchmarks/floyd-warshall` directory, run:
 
 ```txt
-sbatch --job-name=fw_bench --account=def-kazem_gpu --gres=gpu:nvidia_h100_80gb_hbm3_1g.10gb:1 --cpus-per-task=8 --mem=8G --time=00:10:00 --export=ALL,NUMBA_NUM_THREADS=8 --output=%x-%j.out --wrap="python -u floyd_warshall_numba_bench.py"
+sbatch --job-name=fw_ts --cpus-per-task=8 --mem=8G --time=00:10:00 --export=ALL,NUMBA_NUM_THREADS=8 --output=%x-%j.out --wrap="python -u fw_thread_sweep.py"
 ```
 
-![Thread sweep](../../benchmarks/floyd-warshall/results/plots/thread_sweep_gflops_N_1024.png)
+![Thread sweep](../../benchmarks/floyd-warshall/results/plots/thread_sweep_gflops_N_2048.png)
 
 ## Compiler Automation
