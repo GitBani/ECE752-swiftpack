@@ -11,7 +11,6 @@ import triton
 import triton.language as tl
 from pathlib import Path
 
-
 DEVICE = torch.device("cuda:0")
 
 
@@ -106,7 +105,7 @@ def fw_blocked_4(adj_mtx, shortest_paths, block_size=16):
         # diagonal block
         update_block(shortest_paths, kb, kb, kb)
 
-        # update blocks in same row/col as this the diagonal block
+        # update blocks in same row/col as the diagonal block
         for b in range(num_blocks):
             if b != kb:
                 update_block(shortest_paths, kb, b, kb)  # row
@@ -148,7 +147,7 @@ def fw_par_blocked_6(adj_mtx, shortest_paths, block_size=32):
         # diagonal block
         update_block(shortest_paths, kb, kb, kb, block_size)
 
-        # update blocks in same row/col as this the diagonal block
+        # update blocks in same row/col as the diagonal block
         for b in prange(num_blocks):
             if b != kb:
                 update_block(shortest_paths, kb, b, kb, block_size)  # row
@@ -174,7 +173,7 @@ def fw_blocked_more_par_7(adj_mtx, shortest_paths, block_size=32):
         # diagonal block
         update_block(shortest_paths, kb, kb, kb, block_size)
 
-        # update blocks in same row/col as this the diagonal block
+        # update blocks in same row/col as the diagonal block
         m = num_blocks - 1
         for idx in prange(2 * m):
             r = idx % m
@@ -220,7 +219,10 @@ def fw_gpu_wf_8(adj_mtx, shortest_paths):
     n = adj_mtx.shape[0]
     shortest_paths[...] = adj_mtx.copy()
     sp_gpu = torch.from_numpy(shortest_paths).to(DEVICE)
-    grid = lambda meta: (triton.cdiv(n, meta["BLOCK_SIZE"]), triton.cdiv(n, meta["BLOCK_SIZE"]))
+    grid = lambda meta: (
+        triton.cdiv(n, meta["BLOCK_SIZE"]),
+        triton.cdiv(n, meta["BLOCK_SIZE"]),
+    )
     for k in range(n):
         fw_wavefront_kernel[grid](sp_gpu, k, n, BLOCK_SIZE=32)
     shortest_paths[...] = sp_gpu.cpu().numpy()
@@ -240,8 +242,12 @@ def kernel_phase1(sp, t, n, BLOCK_SIZE: tl.constexpr):
     tile = tl.load(ptrs, mask=tile_mask, other=float("inf"))
 
     for kk in range(BLOCK_SIZE):
-        col = tl.min(tl.where(idx[None, :] == kk, tile, float("inf")), axis=1)  # tile[:, kk]
-        row = tl.min(tl.where(idx[:, None] == kk, tile, float("inf")), axis=0)  # tile[kk, :]
+        col = tl.min(
+            tl.where(idx[None, :] == kk, tile, float("inf")), axis=1
+        )  # tile[:, kk]
+        row = tl.min(
+            tl.where(idx[:, None] == kk, tile, float("inf")), axis=0
+        )  # tile[kk, :]
         tile = tl.minimum(tile, col[:, None] + row[None, :])
 
     tl.store(ptrs, tile, mask=tile_mask)
@@ -460,7 +466,9 @@ if __name__ == "__main__":
     Path("asm-files").mkdir(parents=True, exist_ok=True)
     with open(f"./asm-files/{fw_simd_3.__name__}.asm", "w", encoding="utf-8") as out:
         out.write(list(fw_simd_3.inspect_asm().values())[0])
-    with open(f"./asm-files/{fw_parallel_i_5.__name__}.asm", "w", encoding="utf-8") as out:
+    with open(
+        f"./asm-files/{fw_parallel_i_5.__name__}.asm", "w", encoding="utf-8"
+    ) as out:
         out.write(list(fw_parallel_i_5.inspect_asm().values())[0])
     with open(f"./asm-files/{update_block.__name__}.asm", "w", encoding="utf-8") as out:
         out.write(list(update_block.inspect_asm().values())[0])
