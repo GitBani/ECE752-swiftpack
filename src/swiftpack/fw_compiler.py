@@ -3,7 +3,7 @@ import copy
 from dataclasses import dataclass
 from pprint import pprint
 import textwrap
-from transformation import Transformation
+from swiftpack.transformation import Transformation
 
 
 class NameUseFinder(ast.NodeVisitor):
@@ -164,11 +164,15 @@ class Hoisting(Transformation):
     """Moves (hoists) loop-invariant code to the parent scope"""
 
     def check_legality(self, tree: ast.AST, **kwargs) -> bool:
+        # Always legal to *attempt* hoisting
+        # If there are no hoistable expressions, nothing happens
         return True
 
     def apply(self, tree: ast.AST, **kwargs) -> ast.AST:
         """Mutates and returns the updated AST."""
-        raise NotImplementedError
+        transformed = Hoister().visit(tree)
+        ast.fix_missing_locations(transformed)
+        return transformed
 
 
 @dataclass(frozen=True, order=True)
@@ -368,6 +372,24 @@ class RowHoister(ast.NodeTransformer):
             node.body = [replacer.visit(stmt) for stmt in node.body]
 
         return node
+
+
+class RowHoisting(Transformation):
+    """
+    Moves (hoists) a 2D array access to scope of loop used to index the row.
+    Create alias for row, used alias for 1D access
+    """
+
+    def check_legality(self, tree: ast.AST, **kwargs) -> bool:
+        # Always legal to *attempt* hoisting
+        # If there are no hoistable expressions, nothing happens
+        return True
+
+    def apply(self, tree: ast.AST, **kwargs) -> ast.AST:
+        """Mutates and returns the updated AST."""
+        transformed = RowHoister().visit(tree)
+        ast.fix_missing_locations(transformed)
+        return transformed
 
 
 # ==== Tests ====

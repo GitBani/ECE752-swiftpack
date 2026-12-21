@@ -6,24 +6,30 @@ from swiftpack.loop_tiling import LoopTiling
 from swiftpack.loop_parallelism import LoopParallelism
 from swiftpack.loop_unrolling import LoopUnrolling
 from swiftpack.lvn import LocalValueNumbering
+from swiftpack.fw_compiler import Hoisting, RowHoisting
+
 
 class Scheduler:
     """Analyzes the input AST and produces an ordered sequence of transformations."""
 
-    def schedule(self, tree: ast.AST) -> List[Tuple[Type[Transformation], Dict[str, Any]]]:
+    def schedule(
+        self, tree: ast.AST
+    ) -> List[Tuple[Type[Transformation], Dict[str, Any]]]:
         """Returns array of tuples: [(TransformationClass, kwargs_dict), ...]"""
         raise NotImplementedError
-
 
 
 # ===========================================================================
 # Concrete Schedulers
 # ===========================================================================
 
+
 class AutoTileAndParallelizeScheduler(Scheduler):
     """Custom schedule generator for standard Matrix Multiplication kernels."""
 
-    def schedule(self, tree: ast.AST) -> List[Tuple[Type[Transformation], Dict[str, Any]]]:
+    def schedule(
+        self, tree: ast.AST
+    ) -> List[Tuple[Type[Transformation], Dict[str, Any]]]:
         return [
             # 1. Apply local value numbering and optimization within each basic block
             (LocalValueNumbering, {"directive": "lvn"}),
@@ -37,3 +43,16 @@ class AutoTileAndParallelizeScheduler(Scheduler):
             (LoopParallelism, {"loop_var": "k"}),
         ]
 
+
+class VectorizationPrepPass(Scheduler):
+    """
+    Performs hoisting and row-hoisting (packing).
+
+    For Floyd-Warshall, this schedule can transform naive code that cannot be vectorized
+    (because of 2D accesses) into vectorizable code.
+    """
+
+    def schedule(
+        self, tree: ast.AST
+    ) -> List[Tuple[Type[Transformation], Dict[str, Any]]]:
+        return [(Hoisting, {}), (RowHoisting, {})]
