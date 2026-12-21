@@ -60,7 +60,7 @@ for k in range(n):
 
 ### Roofline Model
 
-Naive Floyd-Warshall is memory bound. Tiling improves cache reuse, and shifts it to compute-bound.
+Naive Floyd-Warshall is memory bound. Tiling improves cache reuse, and shifts it to compute-bound. This roofline is run on my laptop (MacBook M5), and excludes the GPU implementations I run on the Nibi cluster.
 
 ![Roofline Class](../../demos/roofline_output/roofline_class.svg)
 
