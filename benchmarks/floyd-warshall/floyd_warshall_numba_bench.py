@@ -6,6 +6,13 @@ from math import ceil
 from numba import njit, prange, get_num_threads
 import numpy as np
 from scipy.sparse.csgraph import floyd_warshall
+import torch
+import triton
+import triton.language as tl
+from pathlib import Path
+
+
+DEVICE = torch.device("cuda:0")
 
 
 # ---------------------------------------------------------
@@ -186,6 +193,133 @@ def fw_blocked_more_par_7(adj_mtx, shortest_paths, block_size=32):
 
 
 # ---------------------------------------------------------
+# Baseline 8: GPU implementation using wavefronts
+# ---------------------------------------------------------
+@triton.jit
+def fw_wavefront_kernel(sp, k, n, BLOCK_SIZE: tl.constexpr):
+    pid_i = tl.program_id(axis=0)
+    pid_j = tl.program_id(axis=1)
+
+    offs_i = pid_i * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    offs_j = pid_j * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    mask_i = offs_i < n
+    mask_j = offs_j < n
+
+    tile_ptrs = sp + offs_i[:, None] * n + offs_j[None, :]
+    tile_mask = mask_i[:, None] & mask_j[None, :]
+
+    tile = tl.load(tile_ptrs, mask=tile_mask, other=float("inf"))
+    i_to_k = tl.load(sp + offs_i * n + k, mask=mask_i, other=float("inf"))
+    k_to_j = tl.load(sp + k * n + offs_j, mask=mask_j, other=float("inf"))
+
+    new_tile = tl.minimum(tile, i_to_k[:, None] + k_to_j[None, :])
+    tl.store(tile_ptrs, new_tile, mask=tile_mask)
+
+
+def fw_gpu_wf_8(adj_mtx, shortest_paths):
+    n = adj_mtx.shape[0]
+    shortest_paths[...] = adj_mtx.copy()
+    sp_gpu = torch.from_numpy(shortest_paths).to(DEVICE)
+    grid = lambda meta: (triton.cdiv(n, meta["BLOCK_SIZE"]), triton.cdiv(n, meta["BLOCK_SIZE"]))
+    for k in range(n):
+        fw_wavefront_kernel[grid](sp_gpu, k, n, BLOCK_SIZE=32)
+    shortest_paths[...] = sp_gpu.cpu().numpy()
+
+
+# ---------------------------------------------------------
+# Baseline 9: Blocked GPU implementation using wavefronts
+# ---------------------------------------------------------
+@triton.jit
+def kernel_phase1(sp, t, n, BLOCK_SIZE: tl.constexpr):
+    idx = tl.arange(0, BLOCK_SIZE)
+    offs = t * BLOCK_SIZE + idx
+    mask = offs < n
+
+    ptrs = sp + offs[:, None] * n + offs[None, :]
+    tile_mask = mask[:, None] & mask[None, :]
+    tile = tl.load(ptrs, mask=tile_mask, other=float("inf"))
+
+    for kk in range(BLOCK_SIZE):
+        col = tl.min(tl.where(idx[None, :] == kk, tile, float("inf")), axis=1)  # tile[:, kk]
+        row = tl.min(tl.where(idx[:, None] == kk, tile, float("inf")), axis=0)  # tile[kk, :]
+        tile = tl.minimum(tile, col[:, None] + row[None, :])
+
+    tl.store(ptrs, tile, mask=tile_mask)
+
+
+@triton.jit
+def kernel_phase2(sp, t, n, BLOCK_SIZE: tl.constexpr):
+    pid = tl.program_id(axis=0)
+    T = tl.cdiv(n, BLOCK_SIZE)
+
+    is_row = pid < T - 1
+    j = tl.where(is_row, pid, pid - (T - 1))
+    j = j + (j >= t).to(tl.int32)
+    ti = tl.where(is_row, t, j)
+    tj = tl.where(is_row, j, t)
+
+    offs_i = ti * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    offs_j = tj * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    mask_i = offs_i < n
+    mask_j = offs_j < n
+
+    tile_ptrs = sp + offs_i[:, None] * n + offs_j[None, :]
+    tile_mask = mask_i[:, None] & mask_j[None, :]
+    tile = tl.load(tile_ptrs, mask=tile_mask, other=float("inf"))
+
+    for kk in range(BLOCK_SIZE):
+        k = t * BLOCK_SIZE + kk
+        k_ok = k < n
+        i_to_k = tl.load(sp + offs_i * n + k, mask=mask_i & k_ok, other=float("inf"))
+        k_to_j = tl.load(sp + k * n + offs_j, mask=mask_j & k_ok, other=float("inf"))
+        tile = tl.minimum(tile, i_to_k[:, None] + k_to_j[None, :])
+
+    tl.store(tile_ptrs, tile, mask=tile_mask)
+
+
+@triton.jit
+def kernel_phase3(sp, t, n, BLOCK_SIZE: tl.constexpr):
+    pid_i = tl.program_id(axis=0)
+    pid_j = tl.program_id(axis=1)
+    if pid_i >= t:
+        pid_i += 1
+    if pid_j >= t:
+        pid_j += 1
+
+    offs_i = pid_i * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    offs_j = pid_j * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    mask_i = offs_i < n
+    mask_j = offs_j < n
+
+    tile_ptrs = sp + offs_i[:, None] * n + offs_j[None, :]
+    tile_mask = mask_i[:, None] & mask_j[None, :]
+    tile = tl.load(tile_ptrs, mask=tile_mask, other=float("inf"))
+
+    for kk in range(BLOCK_SIZE):
+        k = t * BLOCK_SIZE + kk
+        k_ok = k < n
+        i_to_k = tl.load(sp + offs_i * n + k, mask=mask_i & k_ok, other=float("inf"))
+        k_to_j = tl.load(sp + k * n + offs_j, mask=mask_j & k_ok, other=float("inf"))
+        tile = tl.minimum(tile, i_to_k[:, None] + k_to_j[None, :])
+
+    tl.store(tile_ptrs, tile, mask=tile_mask)
+
+
+def fw_gpu_blocked_9(adj_mtx, shortest_paths):
+    n = adj_mtx.shape[0]
+    shortest_paths[...] = adj_mtx.copy()
+    sp_gpu = torch.from_numpy(shortest_paths).to(DEVICE)
+    BLOCK_SIZE = 32
+    num_blocks = triton.cdiv(n, BLOCK_SIZE)
+    for t in range(num_blocks):
+        kernel_phase1[(1,)](sp_gpu, t, n, BLOCK_SIZE)
+        if num_blocks > 1:
+            kernel_phase2[(2 * (num_blocks - 1),)](sp_gpu, t, n, BLOCK_SIZE)
+            kernel_phase3[(num_blocks - 1, num_blocks - 1)](sp_gpu, t, n, BLOCK_SIZE)
+    shortest_paths[...] = sp_gpu.cpu().numpy()
+
+
+# ---------------------------------------------------------
 # Execution & Benchmarking Routine
 # ---------------------------------------------------------
 
@@ -271,6 +405,8 @@ def run_benchmark(matrix_size=512):
         fw_parallel_i_5,
         fw_par_blocked_6,
         fw_blocked_more_par_7,
+        fw_gpu_wf_8,
+        fw_gpu_blocked_9,
     ]
 
     for fn in functions:
@@ -320,14 +456,14 @@ if __name__ == "__main__":
         )
         prev_elapsed = elapsed
 
-    # Todo update
-    # print(divider)
-    # with open("./asm-files/fw_simd_3.asm", "w", encoding="utf-8") as out:
-    #     out.write(list(fw_simd_3.inspect_asm().values())[0])
-    # with open("./asm-files/fw_parallel_i_4.asm", "w", encoding="utf-8") as out:
-    #     out.write(list(fw_parallel_i_4.inspect_asm().values())[0])
-    # with open("./asm-files/update_block.asm", "w", encoding="utf-8") as out:
-    #     out.write(list(update_block.inspect_asm().values())[0])
+    print(divider)
+    Path("asm-files").mkdir(parents=True, exist_ok=True)
+    with open(f"./asm-files/{fw_simd_3.__name__}.asm", "w", encoding="utf-8") as out:
+        out.write(list(fw_simd_3.inspect_asm().values())[0])
+    with open(f"./asm-files/{fw_parallel_i_5.__name__}.asm", "w", encoding="utf-8") as out:
+        out.write(list(fw_parallel_i_5.inspect_asm().values())[0])
+    with open(f"./asm-files/{update_block.__name__}.asm", "w", encoding="utf-8") as out:
+        out.write(list(update_block.inspect_asm().values())[0])
 
     # Plotting Output
     names = [row[0] for row in benchmark_data]
@@ -353,4 +489,5 @@ if __name__ == "__main__":
     plt.yscale("log")
     plt.grid(True, which="both", ls="--", alpha=0.5)
     plt.tight_layout()
+    Path("results/plots").mkdir(parents=True, exist_ok=True)
     plt.savefig("./results/plots/numba-floyd-warshall-benchmark-performance.png")

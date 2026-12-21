@@ -5,3 +5,5 @@ matplotlib
 networkx
 graphviz
 pytest
+triton
+torch
