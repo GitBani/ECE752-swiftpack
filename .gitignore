@@ -10,6 +10,7 @@ __pycache__/
 *.pdf
 *.dot
 *.png
+*.out
 
 # Ignore everything inside the doc directory by default
 doc/*

@@ -68,7 +68,11 @@ Naive Floyd-Warshall is memory bound. Tiling improves cache reuse, and shifts it
 
 ## Optimizations
 
-Of course, compiling with Numba over plain python code gives a substantial speedup (~600x). Adding the fath-math flag has little effect since there is only a single FLOP per iteration, and as is, LLVM does not vectorize the kernel anyways.
+Benchmarking is done both on my laptop (MacBook M5) and on the Nibi cluster.
+
+Of course, compiling with Numba over plain python code gives a substantial speedup (~850x on Nibi, ~600x on my laptop). Adding the fath-math flag has little effect since there is only a single FLOP per iteration, and as is, LLVM does not vectorize the kernel anyways.
+
+All results discussed in the following sections are on square matrices of size N = 512, unless stated otherwise. I assume input matrices are complete graphs, that is, every pair of nodes have an edge between them.
 
 ### Why not reorder loops?
 
@@ -76,11 +80,13 @@ The invariant demands that at iteration $k$, the distance matrix stores the shor
 
 If we process 0 → 1 using 3 as the intermediate stop before processing 3 → 1 using 2 as the intermediate stop, we get ∞ because we haven't yet discovered the 3 → 1 subpath, which has a cost of 19. Only after processing pivot 2 can we discover that subpath and subsequently use it to find the shortest path from 0 to 1, with a cost of 21.
 
+Either way, other loop orders would not improve cache locality as it would in matrix multiplication since the innermost loop variable (`j`) is used to index columns as-is.
+
 ![Loop reordering animation](../fw-animation-scripts/fw_k_loop_dependency.gif)
 
 ### Hoisting / Vectorization-Friendly
 
-We notice that `shortest_paths[i,k]` is loop-invariant in the `j`-loop. So, we can hoist it out. Moreover, the `j`-loop accesses columns of rows `i` and `k`, so we can create aliases to these rows and use a 1-D index (rather than 2-D as we do currently). I call this "row hoisting", as I could not find a name for this. These changes enable Numba to vectorize the loop. This gives us a 16% speedup relative to the plain Numba implementation (`fw_numba_1`).
+We notice that `shortest_paths[i,k]` is loop-invariant in the `j`-loop. So, we can hoist it out. Moreover, the `j`-loop accesses columns of rows `i` and `k`, so we can create aliases to these rows and use a 1-D index (rather than 2-D as we do currently). This is called packing, I also refer to it as "row hoisting". These changes enable Numba to vectorize the loop. This implementation performs 3.180 GFLOP/s on Nibi and 3.865 GFLOP/s on my laptop. This is a 1.2x and 1.16x speedup relative to the plain Numba implementation with fast-math (`fw_opt_flags_2`), respectively.
 
 ```python
 @njit(fastmath=True)
@@ -98,9 +104,9 @@ def fw_simd_3(adj_mtx, shortest_paths):
 
 ### Tiling (or Blocking)
 
-Next, *tiling* (used interchangibly with *blocking*; same with *tiles* and *blocks*) is implemented (`fw_blocked_4`) to gain a speedup from cache reuse. It is rather successful for lower values of N: a 90% speedup over the vectorized kernel (`fw_simd_3`) when N = 512.
+Next, *tiling* (used interchangibly with *blocking*; same with *tiles* and *blocks*) is implemented (`fw_blocked_4`) to gain a speedup from cache reuse. It is rather successful for lower values of N on my laptop (MacBook M5): 7.348 GFLOPS/s, a 1.9x speedup over the vectorized kernel (`fw_simd_3`) when N = 512. On the Nibi cluster, there is little effect: 3.118 GFLOP/s, 0.98x the speed of `fw_simd_3`. Architecture-specific tuning must be done to have a consistent speedup.
 
-To verify that this speedup came from cache reuse, I profiled the both implementations. I used `xctrace` and Apple Instruments. The results are below. They are created by running `benchmarks/floyd-warshall/run_counters_macos.sh`, which uses `benchmarks/floyd-warshall/fw_diagnose_parallel.py`.
+On my laptop, I verify that this speedup came from cache reuse by profiling the both implementations. I used `xctrace` and Apple Instruments. The results are below. They are created by running `benchmarks/floyd-warshall/run_counters_macos.sh`, which uses `benchmarks/floyd-warshall/fw_diagnose_parallel.py`.
 
 ![unblocked cache metrics 512](../images/sequential_N512_cache.png)
 
@@ -112,9 +118,7 @@ With blocking, we observe a miss rate for loads in the L1D cache of ~7%, a miss 
 
 This verifies my hypothesis. Blocking gives us significantly fewer L2 cache misses and memory accesses.
 
-The same cannot be said as N grows. For N > 512, the performance for the blocked implementation plummets (see the size sweep in the results section below). At N = 2048, it is 60% slower than unblocked.
-
-Profiling reveals the reason.
+The same cannot be said as N grows. For N > 512, the performance for the blocked implementation plummets (see the size sweep in the results section below). At N = 2048, it is 60% slower than unblocked. Profiling reveals the reason.
 
 ![unblocked cache metrics 2048](../images/sequential_N2048_cache.png)
 
@@ -166,9 +170,13 @@ def fw_blocked_4(adj_mtx, shortest_paths, block_size=16):
 
 Next, we add paralelism. First to the untiled version, then to the tiled version.
 
-At N = 512, the parallel implementation (`fw_parallel_i_5`) is substantially slower than the sequential blocked implementation (`fw_blocked_4`), and is also slower than the non-blocked sequential implementation (`fw_simd_3`). The parallel blocked implementation (`fw_par_blocked_6`), however, unlocks the benefits of parallelism and is significantly faster than all previous implementations.
+The results vary drastically between Nibi and my laptop.
 
-My hypothesis is that parallelization without blocking is too fine grain. Each thread does not perform enough work to warrant the launching and synchronizing overhead. Blocking, however, parallelizes at a much coarser level: rather than `prange(n)`, its `prange(num_blocks)`. The launch and synchronization overhead is much less relative to the amount of work per thread.
+On Nibi, the parallel implementation (`fw_parallel_i_5`) is almost 5x faster than the sequential blocked implementation. It performs 15.295 GFLOP/s. Tiling the parallelized implementation (`fw_par_blocked_6`) achieves a further speedup: 24.163 GFLOP/s, 1.58x faster than `fw_parallel_i_5`.
+
+On my laptop, `fw_parallel_i_5` is substantially slower than `fw_blocked_4`: 3.323 GFLOP/s, 0.45x the speed of `fw_blocked_4`. Its even slower than the untiled implementation (which was slower than the tiled one on my laptop). However, tiling the parallel implementation unlocks the benefits of parallelism and is significantly faster than all previous implementations (on my laptop): 17.166 GFLOP/s.
+
+Let's investigate why parallelization slows down the algorithm on my laptop when tiling is not also done. My hypothesis is that parallelization without blocking is too fine grain. Each thread does not perform enough work to warrant the launching and synchronizing overhead. Blocking, however, parallelizes at a much coarser level: rather than `prange(n)`, its `prange(num_blocks)`. The launch and synchronization overhead is much less relative to the amount of work per thread.
 
 My hypothesis is verified from these flame graphs from the profiling done before.
 
@@ -212,7 +220,7 @@ def fw_par_blocked_6(adj_mtx, shortest_paths, block_size=32):
                         update_block(shortest_paths, ib, jb, kb, block_size)
 ```
 
-Notice that in phase 2, the row and column are updated sequentially. These do not depend on each other, and can also be done in parallel. The implementation below does exactly that, but little speedup was observed. Essentially, for phase 2, the number of threads are doubled and the amount of work per thread is halved.
+Notice that in phase 2, the row and column are updated sequentially. These do not depend on each other, and can also be done in parallel. The implementation below does exactly that, but little effect was observed on both Nibi and my laptop. Essentially, for phase 2, the number of threads are doubled and the amount of work per thread is halved.
 
 ```python
 @njit(parallel=True, fastmath=True)
@@ -242,9 +250,75 @@ def fw_blocked_more_par_7(adj_mtx, shortest_paths, block_size=32):
                         update_block(shortest_paths, ib, jb, kb, block_size)
 ```
 
+### GPU
+
+Next, we move to the GPU, using Triton. The CPU implementations parallelize across a handful of cores, whereas the GPU runs thousands of threads at once, so the question is how to expose enough independent work. Benchmarking is done on the Nibi cluster only.
+
+#### Wavefront
+
+The `k`-loop is still sequential, so it stays on the host: one kernel launch per `k` (`fw_gpu_wf_8`). Within a single `k`, every `(i, j)` update is independent. The launch is a 2-D grid of `ceil(n / BLOCK_SIZE)^2` programs.
+
+This performs 20.911 GFLOP/s, which is 0.89x the best CPU implementation (`fw_par_blocked_6`). My hypothesis is that this is memory-bound and launch-bound. Thus, I next implement the same three-phase blocking optimization from before to improve reuse.
+
+#### Blocked
+
+The blocked version (`fw_gpu_blocked_9`) applies the same three-phase decomposition as the CPU tiled implementation, so that a tile is loaded once, relaxed through `BLOCK_SIZE` consecutive values of `k`, and stored once. The host loop now runs over `num_blocks` rounds instead of `n` values of `k`, with three launches per round (one for each phase).
+
+The first phase is the diagonal tile. One program runs full Floyd-Warshall on a B by B tile, where B = `BLOCK_SIZE`. The row and column for step `kk` live inside the tile being modified, and Triton cannot index a register tensor with a runtime value, so I extract them with a masked reduction: `tl.where` blanks everything except line `kk` with `inf`, and `tl.min` along the other axis collapses it to a vector. The cost is $O(B^2)$ per step for 2B numbers, but it only runs on one tile per round. This is the only place the extraction is needed.
+
+Phase 2 involves the tiles along the same row or same column as the diagonal tile. A single kernel with `2 * (num_blocks - 1)` programs. The first half are row tiles `(t, j)`, the second half are column tiles `(j, t)`.
+
+```python
+is_row = pid < T - 1
+j = tl.where(is_row, pid, pid - (T - 1))
+j = j + (j >= t).to(tl.int32)
+ti = tl.where(is_row, t, j)
+tj = tl.where(is_row, j, t)
+```
+
+Phase 3 involves the remaining tiles. A `(num_blocks - 1) x (num_blocks - 1)` grid, with a shift on each axis so no program lands on row `t` or column `t`.
+
+Phases 2 and 3 share the same loop body. The strips are read straight from global memory with the global pivot `k = t * BLOCK_SIZE + kk`, while the tile stays in registers:
+
+```python
+for kk in range(BLOCK_SIZE):
+    k = t * BLOCK_SIZE + kk
+    k_ok = k < n
+    i_to_k = tl.load(sp + offs_i * n + k, mask=mask_i & k_ok, other=float("inf"))
+    k_to_j = tl.load(sp + k * n + offs_j, mask=mask_j & k_ok, other=float("inf"))
+    tile = tl.minimum(tile, i_to_k[:, None] + k_to_j[None, :])
+```
+
+The padding for `n` not a multiple of `B` is handled by loading `inf` for masked-off entries. `inf` is the identity of `min` and absorbs additions, so padded entries never contaminate real ones, and all stores are masked.
+
+This reaches 72.045 GFLOP/s, a 3.45x speedup over the wavefront kernel and about 3x the best CPU implementation. This is by far the best implementation.
+
 ### Results
 
+On the Nibi cluster, in the `benchmarks/floyd-warshall` directory, run:
+
+```txt
+sbatch --job-name=fw_bench --account=def-kazem_gpu --gres=gpu:nvidia_h100_80gb_hbm3_1g.10gb:1 --cpus-per-task=8 --mem=8G --time=00:10:00 --export=ALL,NUMBA_NUM_THREADS=8 --output=%x-%j.out --wrap="python -u floyd_warshall_numba_bench.py"
+```
+
 ![Bar Chart](../../benchmarks/floyd-warshall/results/plots/numba-floyd-warshall-benchmark-performance.png)
+
+On the Nibi cluster:
+
+| Baseline Implementation | GFLOP/s | Abs Speedup | Rel Speedup | Correct |
+| :--- | ---: | ---: | ---: | :---: |
+| `0_python_naive` | 0.003 | 1.00x | 1.00x | PASS |
+| `fw_numba_1` | 2.685 | 852.71x | 852.71x | PASS |
+| `fw_opt_flags_2` | 2.659 | 844.28x | 0.99x | PASS |
+| `fw_simd_3` | 3.180 | 1009.64x | 1.20x | PASS |
+| `fw_blocked_4` | 3.118 | 989.99x | 0.98x | PASS |
+| `fw_parallel_i_5` | 15.295 | 4856.52x | 4.91x | PASS |
+| `fw_par_blocked_6` | 24.163 | 7672.53x | 1.58x | PASS |
+| `fw_blocked_more_par_7` | 23.430 | 7439.51x | 0.97x | PASS |
+| `fw_gpu_wf_8` | 20.911 | 6639.91x | 0.89x | PASS |
+| `fw_gpu_blocked_9` | 72.045 | 22876.04x | 3.45x | PASS |
+
+On my laptop (MacBook M5):
 
 | Baseline Implementation | GFLOP/s | Abs Speedup | Rel Speedup | Correct |
 | :--- | ---: | ---: | ---: | :---: |
@@ -257,10 +331,24 @@ def fw_blocked_more_par_7(adj_mtx, shortest_paths, block_size=32):
 | `fw_par_blocked_6` | 17.166 | 3067.17x | 5.17x | PASS |
 | `fw_blocked_more_par_7` | 17.476 | 3122.46x | 1.02x | PASS |
 
-Size Sweep:
+#### Size Sweep
+
+On the Nibi cluster, in the `benchmarks/floyd-warshall` directory, run:
+
+```txt
+sbatch --job-name=fw_bench --account=def-kazem_gpu --gres=gpu:nvidia_h100_80gb_hbm3_1g.10gb:1 --cpus-per-task=8 --mem=8G --time=00:10:00 --export=ALL,NUMBA_NUM_THREADS=8 --output=%x-%j.out --wrap="python -u floyd_warshall_numba_bench.py"
+```
+
 ![Size sweep](../../benchmarks/floyd-warshall/results/plots/floyd_warshall_size_sweep.png)
 
-Thread Sweep:
+#### Thread Sweep
+
+On the Nibi cluster, in the `benchmarks/floyd-warshall` directory, run:
+
+```txt
+sbatch --job-name=fw_bench --account=def-kazem_gpu --gres=gpu:nvidia_h100_80gb_hbm3_1g.10gb:1 --cpus-per-task=8 --mem=8G --time=00:10:00 --export=ALL,NUMBA_NUM_THREADS=8 --output=%x-%j.out --wrap="python -u floyd_warshall_numba_bench.py"
+```
+
 ![Thread sweep](../../benchmarks/floyd-warshall/results/plots/thread_sweep_gflops_N_1024.png)
 
 ## Compiler Automation
