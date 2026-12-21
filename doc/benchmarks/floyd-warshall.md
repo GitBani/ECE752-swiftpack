@@ -220,7 +220,7 @@ def fw_par_blocked_6(adj_mtx, shortest_paths, block_size=32):
                         update_block(shortest_paths, ib, jb, kb, block_size)
 ```
 
-Notice that in phase 2, the row and column are updated sequentially. These do not depend on each other, and can also be done in parallel. The implementation below does exactly that, but little effect was observed on both Nibi and my laptop. Essentially, for phase 2, the number of threads is doubled and the amount of work per thread is halved.
+Notice that in phase 2, the row and column are updated sequentially. These do not depend on each other, and can also be done in parallel. The implementation below does exactly that, but little effect was observed on both Nibi and my laptop. Essentially, for phase 2, the number of tasks are doubled and the amount of work per thread is halved.
 
 ```python
 @njit(parallel=True, fastmath=True)
